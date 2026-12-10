@@ -55,6 +55,7 @@ import androidx.compose.material3.TopAppBar
 import net.spin.ao3.ui.components.Ao3MenuPopup
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -182,6 +183,10 @@ fun WorkDetailScreen(
     var commentsLoading by remember { mutableStateOf(false) }
     var commentsError by remember { mutableStateOf<String?>(null) }
     var commentReloadTick by remember { mutableIntStateOf(0) }
+    /** 0 hasta que la cabecera de comentarios se compone al acercarse a ella
+     *  en la lista: cargar el hilo al abrir la ficha quemaba el gate de red
+     *  serializado aunque nadie bajara hasta ahí. */
+    var commentsSectionSeen by remember { mutableIntStateOf(0) }
     var showCommentForm by remember { mutableStateOf(false) }
     var replyTo by remember { mutableStateOf<Long?>(null) }
     var commentName by remember { mutableStateOf(store.prefs.commentName) }
@@ -496,7 +501,7 @@ fun WorkDetailScreen(
                             transitionSpec = {
                                 (fadeIn(fillSpec) +
                                     scaleIn(initialScale = 0.6f, animationSpec = growSpec))
-                                    .togetherWith(fadeOut(snap()))
+                                    .togetherWith(fadeOut(fillSpec))
                             },
                             label = "favorito",
                         ) { isSaved ->
@@ -523,7 +528,9 @@ fun WorkDetailScreen(
     ) { padding ->
         val d = detail
         when {
-            loading -> Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+            // Cargando con contenido ya en pantalla (refresco/reintento) no
+            // sustituye la ficha por un spinner: el contenido manda.
+            loading && d == null -> Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     LoadingIndicator(Modifier.size(36.dp))
                     Spacer(Modifier.height(14.dp))
@@ -533,7 +540,13 @@ fun WorkDetailScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(4.dp))
-                    TextButton(onClick = { loadJob?.cancel(); loading = false }) {
+                    TextButton(onClick = {
+                        loadJob?.cancel()
+                        loading = false
+                        // Sin esto, detail=null+error=null caía en «Obra no
+                        // encontrada» (falso diagnóstico, sin reintento).
+                        error = "Carga cancelada."
+                    }) {
                         Text("Cancelar")
                     }
                 }
@@ -559,8 +572,10 @@ fun WorkDetailScreen(
             else -> {
                 val chapters = d.chapters
 
-                // Load comments for the selected chapter.
-                LaunchedEffect(commentChapterIndex, commentReloadTick, workId) {
+                // Load comments for the selected chapter — only once the
+                // section scrolls into view (or a retry/post asks for them).
+                LaunchedEffect(commentChapterIndex, commentReloadTick, commentsSectionSeen, workId) {
+                    if (commentsSectionSeen == 0 && commentReloadTick == 0) return@LaunchedEffect
                     val ch = chapters.getOrNull(commentChapterIndex) ?: return@LaunchedEffect
                     val cid = ch.chapterId ?: run {
                         comments = null
@@ -582,15 +597,27 @@ fun WorkDetailScreen(
                     onRefresh = { refresh() },
                     modifier = Modifier.fillMaxSize().padding(padding),
                 ) {
+                // Tope de ancho en tableta (patrón de Ajustes): la ficha no se
+                // estira a líneas de 1200dp; el contenido manda centrado.
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxWidth().widthIn(max = 720.dp),
                     contentPadding = PaddingValues(bottom = 32.dp),
                 ) {
                     // Offline banner: shown when the detail is a local copy or
-                    // the device simply has no network.
-                    if (offlineDetail || !online) {
-                        item {
+                    // the device simply has no network. Keyed + animado: sin key,
+                    // insertarlo desplazaba los estados remember de los items
+                    // siguientes (el expandido saltaba de sección).
+                    item(key = "offlineBanner") {
+                        val motion = MaterialTheme.motionScheme
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = offlineDetail || !online,
+                            enter = androidx.compose.animation.fadeIn(motion.defaultEffectsSpec()) +
+                                androidx.compose.animation.expandVertically(motion.defaultSpatialSpec()),
+                            exit = androidx.compose.animation.fadeOut(motion.defaultEffectsSpec()) +
+                                androidx.compose.animation.shrinkVertically(motion.defaultSpatialSpec()),
+                        ) {
                             Surface(
                                 color = MaterialTheme.colorScheme.tertiaryContainer,
                                 shape = MaterialTheme.shapes.medium,
@@ -620,7 +647,7 @@ fun WorkDetailScreen(
                             }
                         }
                     }
-                    item {
+                    item(key = "header") {
                         Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                             // El título vive en el contenido: la barra solo lleva
                             // volver + acciones, y título/autor scrollean juntos.
@@ -680,7 +707,7 @@ fun WorkDetailScreen(
                     }
 
                     // Kudos (invitado anónimo) + marcar en AO3 (navegador)
-                    item {
+                    item(key = "kudos") {
                         Row(
                             Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -710,7 +737,7 @@ fun WorkDetailScreen(
                         }
                     }
 
-                    item {
+                    item(key = "actions") {
                         Column(
                             Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -751,7 +778,7 @@ fun WorkDetailScreen(
                         }
                     }
 
-                    item {
+                    item(key = "summary") {
                         Section("Resumen") {
                             val summary = d.summary.summary
                             Text(
@@ -759,6 +786,9 @@ fun WorkDetailScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                                 maxLines = if (descExpanded) Int.MAX_VALUE else 6,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.animateContentSize(
+                                    MaterialTheme.motionScheme.defaultSpatialSpec(),
+                                ),
                             )
                             if (summary.length > 200) {
                                 TextButton(onClick = { descExpanded = !descExpanded }) {
@@ -769,19 +799,19 @@ fun WorkDetailScreen(
                     }
 
                     if (d.relationships.isNotEmpty()) {
-                        item { TagSection("Relaciones", d.relationships, MaterialTheme.colorScheme.primary, TagChipVariant.OUTLINED, onOpenTag) }
+                        item(key = "tagsRelaciones") { TagSection("Relaciones", d.relationships, MaterialTheme.colorScheme.primary, TagChipVariant.OUTLINED, onOpenTag) }
                     }
                     if (d.characters.isNotEmpty()) {
-                        item { TagSection("Personajes", d.characters, MaterialTheme.colorScheme.tertiary, TagChipVariant.FILLED_TERTIARY, onOpenTag) }
+                        item(key = "tagsPersonajes") { TagSection("Personajes", d.characters, MaterialTheme.colorScheme.tertiary, TagChipVariant.FILLED_TERTIARY, onOpenTag) }
                     }
                     if (d.additionalTags.isNotEmpty()) {
-                        item { TagSection("Etiquetas adicionales", d.additionalTags, MaterialTheme.colorScheme.onSurfaceVariant, TagChipVariant.OUTLINED, onOpenTag) }
+                        item(key = "tagsAdicionales") { TagSection("Etiquetas adicionales", d.additionalTags, MaterialTheme.colorScheme.onSurfaceVariant, TagChipVariant.OUTLINED, onOpenTag) }
                     }
                     if (d.summary.fandoms.isNotEmpty()) {
-                        item { TagSection("Fandoms", d.summary.fandoms, MaterialTheme.colorScheme.secondary, TagChipVariant.FILLED_SECONDARY, onOpenTag) }
+                        item(key = "tagsFandoms") { TagSection("Fandoms", d.summary.fandoms, MaterialTheme.colorScheme.secondary, TagChipVariant.FILLED_SECONDARY, onOpenTag) }
                     }
 
-                    item {
+                    item(key = "chaptersHeader") {
                         Section("Capítulos (${d.chapters.size})") {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -806,7 +836,7 @@ fun WorkDetailScreen(
                             }
                         }
                     }
-                    items(chapters, key = { it.index }) { ch ->
+                    items(chapters, key = { it.index }, contentType = { "chapter" }) { ch ->
                         ChapterRow(
                             index = ch.index,
                             chapter = ch,
@@ -821,29 +851,92 @@ fun WorkDetailScreen(
                         )
                     }
 
-                    // ---- Comments ----
-                    item {
+                    // ---- Comments (virtualizados: antes un único item componía
+                    // TODOS los comentarios y lanzaba todos los avatares a la vez
+                    // al acercarte a la sección — el tirón de scroll de la ficha) ----
+                    item(key = "commentsHeader") {
+                        LaunchedEffect(Unit) {
+                            if (commentsSectionSeen == 0) commentsSectionSeen++
+                        }
                         Section("Comentarios (${d.summary.comments})") {
-                            CommentSection(
+                            CommentChapterSelector(
                                 chapters = chapters,
                                 selectedIndex = commentChapterIndex,
                                 onSelectChapter = { commentChapterIndex = it },
-                                comments = comments,
-                                loading = commentsLoading,
-                                error = commentsError,
-                                onRetry = { commentReloadTick++ },
-                                onOpenForm = {
-                                    replyTo = null
-                                    showCommentForm = true
-                                },
-                                onReply = { id ->
-                                    replyTo = id
-                                    showCommentForm = true
-                                },
-                                onOpenAuthor = onOpenAuthor,
                             )
                         }
                     }
+                    when {
+                        commentsLoading -> item(key = "commentsLoading") {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            ) {
+                                LoadingIndicator(Modifier.size(20.dp))
+                                Spacer(Modifier.width(10.dp))
+                                Text("Cargando comentarios…", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        commentsError != null -> item(key = "commentsError") {
+                            Column(Modifier.padding(horizontal = 16.dp)) {
+                                Text(
+                                    commentsError!!,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                                TextButton(onClick = { commentReloadTick++ }) { Text("Reintentar") }
+                            }
+                        }
+                        comments == null -> item(key = "commentsUnavailable") {
+                            Text(
+                                "Los comentarios de este capítulo no están disponibles.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                            )
+                        }
+                        comments!!.isEmpty() -> item(key = "commentsEmpty") {
+                            Text(
+                                "Todavía no hay comentarios en este capítulo. ¡Anímate a dejar el primero!",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                            )
+                        }
+                        else -> items(
+                            comments!!,
+                            key = { it.id },
+                            contentType = { "comment" },
+                        ) { comment ->
+                            Box(Modifier.padding(horizontal = 16.dp)) {
+                                CommentItem(
+                                    comment,
+                                    onReply = { id ->
+                                        replyTo = id
+                                        showCommentForm = true
+                                    },
+                                    onOpenAuthor = onOpenAuthor,
+                                )
+                            }
+                        }
+                    }
+                    item(key = "commentsFooter") {
+                        Column(Modifier.padding(horizontal = 16.dp)) {
+                            SecondaryOutlinedButton(
+                                onClick = {
+                                    replyTo = null
+                                    showCommentForm = true
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Deja un comentario")
+                            }
+                            Spacer(Modifier.height(8.dp))
+                        }
+                    }
+                }
                 }
                 }
             }
@@ -959,19 +1052,11 @@ fun WorkDetailScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun CommentSection(
+private fun CommentChapterSelector(
     chapters: List<ChapterInfo>,
     selectedIndex: Int,
     onSelectChapter: (Int) -> Unit,
-    comments: List<Ao3Comment>?,
-    loading: Boolean,
-    error: String?,
-    onRetry: () -> Unit,
-    onOpenForm: () -> Unit,
-    onReply: (Long) -> Unit,
-    onOpenAuthor: (String) -> Unit = {},
 ) {
     if (chapters.size > 1) {
         var open by remember { mutableStateOf(false) }
@@ -992,38 +1077,6 @@ private fun CommentSection(
         }
     }
 
-    when {
-        loading -> Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 8.dp)) {
-            LoadingIndicator(Modifier.size(20.dp))
-            Spacer(Modifier.width(10.dp))
-            Text("Cargando comentarios…", style = MaterialTheme.typography.bodySmall)
-        }
-        error != null -> Column {
-            Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-            TextButton(onClick = onRetry) { Text("Reintentar") }
-        }
-        comments == null -> Text(
-            "Los comentarios de este capítulo no están disponibles.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        comments.isEmpty() -> Text(
-            "Todavía no hay comentarios en este capítulo. ¡Anímate a dejar el primero!",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        else -> {
-            comments.forEach { comment ->
-                CommentItem(comment, onReply, onOpenAuthor)
-            }
-        }
-    }
-    Spacer(Modifier.height(8.dp))
-    SecondaryOutlinedButton(onClick = onOpenForm, modifier = Modifier.fillMaxWidth()) {
-        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
-        Spacer(Modifier.width(6.dp))
-        Text("Deja un comentario")
-    }
 }
 
 @Composable
