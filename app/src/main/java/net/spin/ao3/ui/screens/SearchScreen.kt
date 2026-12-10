@@ -26,7 +26,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -176,8 +180,10 @@ fun SearchScreen(
     // bajo la identidad anterior pertenece a otro conjunto de resultados.
     val searchKey = remember(currentFilters, currentSort) { "${currentFilters.serialize()}|${currentSort.name}" }
     val saved = remember(searchKey) { container.scrollStore.getSearch(searchKey) }
+    // LazyGridState: el índice es por OBRA (no por fila chunked), así rotar
+    // entre 1/2/3 columnas aterriza en la misma obra al volver.
     val listState = remember(searchKey) {
-        if (saved != null) LazyListState(saved.index, saved.offset) else LazyListState()
+        if (saved != null) LazyGridState(saved.index, saved.offset) else LazyGridState()
     }
     var page by remember(searchKey) { mutableIntStateOf(saved?.page ?: 1) }
     // Snapshot de la posición/página restauradas (capturado antes de que
@@ -433,29 +439,28 @@ fun SearchScreen(
             }
             else -> BoxWithConstraints(Modifier.fillMaxSize()) {
             val columns = when { maxWidth >= 1200.dp -> 3; maxWidth >= 840.dp -> 2; else -> 1 }
-            // Filas de la cuadrícula pre-partidas en composición (antes se
-            // re-chunkeaba la lista en cada recomposición del builder).
-            val gridRows = remember(results, columns) { results.chunked(columns) }
             PullToRefreshBox(
                 isRefreshing = loading,
                 onRefresh = { fetchFirst(forceRefresh = true) },
                 modifier = Modifier.fillMaxSize(),
             ) {
-            LazyColumn(
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(columns),
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 // Cabecera solo cuando aporta: filtros activos u orden distinto
                 // del default. El recuento «N resultados» no ayuda a elegir.
                 if (activeFilterCount(currentFilters) > 0 || currentSort != SortOption.BEST_MATCH) {
-                    item(key = "activeFilters") {
+                    item(span = { GridItemSpan(maxLineSpan) }, key = "activeFilters") {
                         ActiveFilterSummary(currentFilters, currentSort)
                     }
                 }
                 if (filtersNotApplied) {
-                    item(key = "filtersWarning") {
+                    item(span = { GridItemSpan(maxLineSpan) }, key = "filtersWarning") {
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = MaterialTheme.shapes.small,
@@ -471,37 +476,16 @@ fun SearchScreen(
                         }
                     }
                 }
-                if (columns == 1) {
-                    items(results, key = { it.id }, contentType = { "card" }) { work ->
-                        WorkCard(
-                            work = work,
-                            modifier = Modifier.animateItem(),
-                            onTagClick = onOpenTag,
-                            onAuthorClick = usernameFromAuthorUrl(work.authorUrl)?.let { name -> { onOpenAuthor(name) } },
-                            onClick = { onOpenDetail(work.id) },
-                        )
-                    }
-                } else {
-                    items(gridRows, key = { it.first().id }, contentType = { "cardRow" }) { row ->
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.animateItem(),
-                        ) {
-                            row.forEach { work ->
-                                Box(Modifier.weight(1f)) {
-                                    WorkCard(
-                                        work = work,
-                                        onTagClick = onOpenTag,
-                                        onAuthorClick = usernameFromAuthorUrl(work.authorUrl)?.let { name -> { onOpenAuthor(name) } },
-                                        onClick = { onOpenDetail(work.id) },
-                                    )
-                                }
-                            }
-                            repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
-                        }
-                    }
+                items(results, key = { it.id }, contentType = { "card" }) { work ->
+                    WorkCard(
+                        work = work,
+                        modifier = Modifier.animateItem(),
+                        onTagClick = onOpenTag,
+                        onAuthorClick = usernameFromAuthorUrl(work.authorUrl)?.let { name -> { onOpenAuthor(name) } },
+                        onClick = { onOpenDetail(work.id) },
+                    )
                 }
-                item(key = "footer") {
+                item(span = { GridItemSpan(maxLineSpan) }, key = "footer") {
                     if (error != null) {
                         Text(
                             friendlySearchError(error),
