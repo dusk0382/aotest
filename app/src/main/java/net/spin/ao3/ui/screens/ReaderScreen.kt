@@ -102,6 +102,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -146,6 +147,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import net.spin.ao3.data.Ao3Parser
 import net.spin.ao3.data.AppContainer
 import net.spin.ao3.data.Store
@@ -348,7 +350,10 @@ fun ReaderScreen(
         // reader is about to render, so the restored ratio belongs to the same
         // chapter being rendered.
         mutableFloatStateOf(
-            store.history().firstOrNull { it.id == workId && it.chapterIndex == currentIndex }
+            // O(1) vía índice (history() mapeaba+ordenaba TODO el historial
+            // en cada primera composición del lector).
+            store.historyEntry(workId)
+                ?.takeIf { it.chapterIndex == currentIndex }
                 ?.scrollRatio ?: 0f,
         )
     }
@@ -399,7 +404,36 @@ fun ReaderScreen(
     // show 4/30 and fetch it online when available.
     LaunchedEffect(workId, retryTick) {
         if (chapters.isNotEmpty()) return@LaunchedEffect
-        val downloaded = store.download(workId)
+        // IO fuera de main: ensureDownloadsLocked puede estar parseando MBs.
+        val downloaded = withContext(Dispatchers.IO) { store.download(workId) }
+        val hist0 = currentHistory()
+        var detailOk = false
+        // Atajo de seguir-leyendo: con la URL persistida, el capítulo va
+        // PRIMERO (gate de red) y la ficha después — antes había que esperar
+        // la ficha entera aunque el capítulo estuviera descargado. En obras
+        // clásicas sin URL (chapterUrl null) se sigue la ruta secuencial.
+        val shortcutUrl = hist0?.chapterUrl
+        if (shortcutUrl != null && hist0.chapterIndex == currentIndex) {
+            val local = downloaded?.chapters?.firstOrNull { it.index == currentIndex }
+            val synth = (local ?: ChapterInfo(index = currentIndex, title = "", url = shortcutUrl))
+                .copy(url = shortcutUrl)
+            if (local?.content != null) {
+                chapters = listOf(synth)
+                workTitle = hist0.title
+                workAuthor = hist0.author
+            } else {
+                try {
+                    val fetched = container.client.getChapter(workId, synth)
+                    chapters = listOf(fetched)
+                    workTitle = hist0.title
+                    workAuthor = hist0.author
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // Sin atajo esta vez: la ruta normal de abajo decide.
+                }
+            }
+        }
         try {
             val detail = container.client.getWork(workId)
             workTitle = detail.summary.title
@@ -408,6 +442,9 @@ fun ReaderScreen(
             chapters = detail.chapters.map { remote ->
                 localByIndex[remote.index]?.let { local -> remote.copy(content = local.content) } ?: remote
             }
+            detailOk = true
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             if (downloaded != null) {
                 // Offline fallback can expose only the chapters that really
@@ -415,7 +452,7 @@ fun ReaderScreen(
                 // complete chapter list.
                 workTitle = downloaded.title
                 chapters = downloaded.chapters.sortedBy { it.index }
-            } else {
+            } else if (chapters.isEmpty()) {
                 error = if (!online) {
                     "Sin conexión. Esta obra no está descargada."
                 } else {
@@ -424,9 +461,15 @@ fun ReaderScreen(
                 loading = false
                 return@LaunchedEffect
             }
+            // else: synth del atajo ya legible — la ficha falló pero el
+            // capítulo se puede leer; el chrome no marca error.
         }
         val hist = currentHistory()
-        currentIndex = currentIndex.coerceIn(0, (chapters.size - 1).coerceAtLeast(0))
+        // Solo acotar contra la lista COMPLETA: con el synth de un capítulo
+        // acotar a size-1 pondría currentIndex a 0 (capítulo equivocado).
+        if (detailOk || downloaded?.chapters?.isNotEmpty() == true) {
+            currentIndex = currentIndex.coerceIn(0, (chapters.size - 1).coerceAtLeast(0))
+        }
         chapterProgress = hist?.chapterProgress.orEmpty()
         // pendingScroll was captured synchronously at composition, so the
         // restore never depends on this network-driven effect finishing in time.
@@ -493,41 +536,52 @@ fun ReaderScreen(
     // changes — so restoring by global row index is pixel-exact: no ±1 page
     // drift like the old ratio rounding (6/28 → 5/23 → 6/28 on every toggle).
     var lastChapterKey by remember { mutableIntStateOf(-1) }
+    /** Tipografía+márgenes del último pack: cambiarlos re-corta las filas, así
+     *  que el índice de fila global del pack anterior ya no es portable. */
+    var lastTypoKey by remember { mutableStateOf("") }
     var lastContentKey by remember { mutableStateOf<String?>(null) }
     var rowStarts by remember { mutableStateOf<List<Int>>(emptyList()) }
 
-    fun saveProgressNow() {
+    // Último guardado del tick periódico: si ratio+capítulo no cambiaron, el
+    // tick no escribe (antes: JSON completo cada 3,5s aunque estuvieras quieto).
+    // Los guardados explícitos (salir/cambiar) usan force y sí actualizan `at`.
+    var lastSavedIdx by remember { mutableIntStateOf(-1) }
+    var lastSavedRatio by remember { mutableFloatStateOf(-1f) }
+
+    fun saveProgressNow(force: Boolean = false) {
         val t = workTitle
         if (t.isEmpty()) return
         val a = workAuthor
         val idx = currentIndex
-        fun commit(ratio: Float) {
-            currentRatio = ratio
-            val base = currentHistory()?.chapterProgress.orEmpty().toMutableMap()
-            base[idx] = ratio
-            chapterProgress = base
-            store.updateHistory(
-                Store.HistoryEntry(
-                    id = workId,
-                    title = t,
-                    author = a,
-                    chapterIndex = idx,
-                    scrollRatio = ratio,
-                    chapterProgress = base,
-                    at = System.currentTimeMillis(),
-                ),
-            )
-        }
-        if (paged) {
-            commit(if (measuredPages.size > 1) pagerState.currentPage / (measuredPages.size - 1).toFloat() else 0f)
+        // currentRatio is kept fresh by the JS scroll listener (onScrollRatio)
+        // on every scroll, so saving is SYNCHRONOUS — it never depends on an
+        // async evaluateJavascript round-trip that could fail or race when the
+        // reader is being disposed (the old code lost the last chapter and the
+        // within-chapter % on quick exits).
+        val ratio = if (paged) {
+            if (measuredPages.size > 1) pagerState.currentPage / (measuredPages.size - 1).toFloat() else 0f
         } else {
-            // currentRatio is kept fresh by the JS scroll listener (onScrollRatio)
-            // on every scroll, so saving is SYNCHRONOUS — it never depends on an
-            // async evaluateJavascript round-trip that could fail or race when the
-            // reader is being disposed (the old code lost the last chapter and the
-            // within-chapter % on quick exits).
-            commit(currentRatio)
+            currentRatio
         }
+        if (!force && idx == lastSavedIdx && ratio == lastSavedRatio) return
+        currentRatio = ratio
+        val base = currentHistory()?.chapterProgress.orEmpty().toMutableMap()
+        base[idx] = ratio
+        chapterProgress = base
+        store.updateHistory(
+            Store.HistoryEntry(
+                id = workId,
+                title = t,
+                author = a,
+                chapterIndex = idx,
+                scrollRatio = ratio,
+                chapterProgress = base,
+                at = System.currentTimeMillis(),
+                chapterUrl = chapters.getOrNull(idx)?.url,
+            ),
+        )
+        lastSavedIdx = idx
+        lastSavedRatio = ratio
     }
 
     // Periodic progress save
@@ -540,7 +594,7 @@ fun ReaderScreen(
 
     fun goToChapter(index: Int) {
         if (index !in chapters.indices || index == currentIndex) return
-        saveProgressNow()
+        saveProgressNow(force = true)
         // Restore the target chapter's own saved position (chapter navigation
         // must not reset the user to the top of the next chapter).
         val saved = currentHistory()?.chapterProgress?.get(index) ?: 0f
@@ -592,7 +646,7 @@ fun ReaderScreen(
         }
     }
 
-    BackHandler { saveProgressNow(); onBack() }
+    BackHandler { saveProgressNow(force = true); onBack() }
 
     // 3) Render chapter into the WebView (scroll mode only). The full HTML is
     // keyed ONLY on the actual content (chapter/translation), NOT on theme/size:
@@ -604,8 +658,10 @@ fun ReaderScreen(
     // recomputes when the content itself changes (chapter/translation).
     val contentId = remember(displayContent) { displayContent?.hashCode() ?: 0 }
     val contentKey = "$workId|$currentIndex|$chapterTitle|$translationOn|$contentId"
-    val html = remember(contentKey, css) {
-        buildChapterHtml(workTitle, currentIndex, chapterTitle, displayContent ?: "", css)
+    val html = remember(contentKey, css, paged) {
+        // En paginado nadie lee este string: construirlo copiaba el capítulo
+        // entero en main en cada cambio, para nada.
+        if (paged) "" else buildChapterHtml(workTitle, currentIndex, chapterTitle, displayContent ?: "", css)
     }
     val prefsJson = remember(theme, fontSize, serif, lineHeight, margins) {
         readerPrefsJson(theme, fontSize, serif, lineHeight, margins)
@@ -663,7 +719,7 @@ fun ReaderScreen(
     // Recompute matches (paged) or ask the WebView to find (scroll) on query change.
     // Debounced: re-searching on every keystroke raced the async JS and left
     // the DOM half-marked, which made multi-letter queries appear to break.
-    LaunchedEffect(searchQuery, paged, displayContent) {
+    LaunchedEffect(searchQuery, paged, displayContent, measuredPages) {
         if (searchQuery.isBlank()) {
             searchMatches = emptyList()
             searchIndex = -1
@@ -672,7 +728,11 @@ fun ReaderScreen(
         }
         delay(150)
         if (paged) {
-            searchMatches = findInPages(measuredPages, searchQuery)
+            // findInPages construye+lowercasea el texto de TODAS las páginas:
+            // en main tras el debounce era un freeze por tecla.
+            searchMatches = withContext(Dispatchers.Default) {
+                findInPages(measuredPages, searchQuery)
+            }
             searchIndex = if (searchMatches.isEmpty()) -1 else 0
             if (searchMatches.isNotEmpty()) goToSearchMatch(
                 paged, searchMatches, searchIndex, webView, searchQuery, scope, pagerState,
@@ -695,16 +755,9 @@ fun ReaderScreen(
         onDispose { webView.value?.evaluateJavascript(jsClearFind(), null) }
     }
 
-    val highlights = if (paged && searchQuery.isNotBlank()) {
-        searchMatches
-            .filter { it.page == pagerState.currentPage }
-            .map { m ->
-                val isCurrent = searchIndex in searchMatches.indices && searchMatches[searchIndex] == m
-                (m.start until m.end) to if (isCurrent) 0.6f else 0.28f
-            }
-    } else {
-        emptyList()
-    }
+    // Los highlights se filtran POR PÁGINA dentro de PagedReaderBody: aquí se
+    // leía pagerState.currentPage en la raíz, así que cada cambio de página
+    // recomponía todo el lector justo en mitad de la animación de settle.
 
     Box(Modifier.fillMaxSize()) {
         // Body: paginated pages (viewport-packed) or the scroll WebView. The
@@ -734,8 +787,9 @@ fun ReaderScreen(
                 },
                 htmlToLoad = html,
                 contentKey = contentKey,
+                hasContent = displayContent != null,
                 prefsJson = prefsJson,
-                ttsWord = ttsWord,
+                ttsWord = { ttsWord },
                 onJsFindResult = { count ->
                     findCount = count
                     findActive = 0
@@ -762,68 +816,84 @@ fun ReaderScreen(
                 // the reader. First background, fallback to main thread if the
                 // measurer refuses to run off it (correct result either way).
                 LaunchedEffect(pageLines, maxWidth, maxHeight, fontSize, lineHeight, serif, margins, measurer) {
-                    // Re-pack SOLO de viewport (misma obra+contenido): mantiene
-                    // las páginas actuales visibles y sin overlay; el swap es
-                    // silencioso al terminar.
+                    val typoKey = "$fontSize|$lineHeight|$serif|$margins"
+                    // Re-pack SOLO de viewport (misma obra+contenido+tipografía):
+                    // mantiene las páginas actuales visibles y sin overlay; el
+                    // swap es silencioso al terminar. Un cambio de fuente NO es
+                    // viewportOnly: re-corta las filas y el índice global viejo
+                    // apuntaría a otro texto (salto de posición).
                     val viewportOnly = lastChapterKey == currentIndex &&
-                        lastContentKey == displayContent && measuredPages.isNotEmpty()
+                        lastContentKey == displayContent && measuredPages.isNotEmpty() &&
+                        lastTypoKey == typoKey
                     // Global index of the CURRENT page's first row. Same width
                     // ⇒ identical rows ⇒ this index survives any re-pack exactly.
                     val savedRow = if (viewportOnly) rowStarts.getOrNull(pagerState.currentPage) ?: 0 else 0
                     if (!viewportOnly) paginating = true
-                    val t0 = System.currentTimeMillis()
-                    var packed = try {
-                        withContext(Dispatchers.Default) {
-                            packPagesToViewport(pageLines, measurer, density, maxWidth, maxHeight, fontSize, lineHeight, serif, margins)
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        Log.w("ReaderPaged", "pack en background falló, reintenta en main", e)
-                        null
-                    }
-                    if (packed == null) {
-                        packed = try {
-                            packPagesToViewport(pageLines, measurer, density, maxWidth, maxHeight, fontSize, lineHeight, serif, margins)
+                    try {
+                        val t0 = System.currentTimeMillis()
+                        var packed = try {
+                            withContext(Dispatchers.Default) {
+                                packPagesToViewport(pageLines, measurer, density, maxWidth, maxHeight, fontSize, lineHeight, serif, margins)
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
                         } catch (e: Exception) {
-                            Log.w("ReaderPaged", "pack falló", e)
-                            emptyList()
+                            Log.w("ReaderPaged", "pack en background falló, reintenta en main", e)
+                            null
                         }
-                    }
-                    Log.d("ReaderPaged", "pack: ${packed.size} páginas en ${System.currentTimeMillis() - t0} ms")
-                    val starts = buildList {
-                        var n = 0
-                        for (pg in packed) {
-                            add(n)
-                            n += pg.size
+                        if (packed == null) {
+                            packed = try {
+                                packPagesToViewport(pageLines, measurer, density, maxWidth, maxHeight, fontSize, lineHeight, serif, margins)
+                            } catch (e: Exception) {
+                                Log.w("ReaderPaged", "pack falló", e)
+                                emptyList()
+                            }
                         }
+                        Log.d("ReaderPaged", "pack: ${packed.size} páginas en ${System.currentTimeMillis() - t0} ms")
+                        val starts = buildList {
+                            var n = 0
+                            for (pg in packed) {
+                                add(n)
+                                n += pg.size
+                            }
+                        }
+                        measuredPages = packed
+                        rowStarts = starts
+                        lastChapterKey = currentIndex
+                        lastContentKey = displayContent
+                        lastTypoKey = typoKey
+                        // Guardas tipo regla 6: scrollToPage sobre un pager no
+                        // compuesto (pack vacío) SUSPENDE para siempre y dejaba
+                        // el overlay colgado. Acotado + sin scroll si no hay páginas.
+                        if (packed.isNotEmpty()) {
+                            if (viewportOnly) {
+                                // EXACT: the page that now contains the same global row.
+                                val target = starts.indexOfLast { it <= savedRow }.coerceAtLeast(0)
+                                withTimeoutOrNull(3_000) { pagerState.scrollToPage(target) }
+                                // La restauración por fila sustituye a la basada en
+                                // ratio que applyPrefs dejó pendiente.
+                                pendingScroll = 0f
+                            } else if (pendingScroll > 0f && pendingScrollChapter == currentIndex && packed.size > 1) {
+                                withTimeoutOrNull(3_000) {
+                                    pagerState.scrollToPage(
+                                        (pendingScroll * (packed.size - 1)).roundToInt().coerceIn(0, packed.size - 1),
+                                    )
+                                }
+                                pendingScroll = 0f
+                            } else {
+                                withTimeoutOrNull(3_000) { pagerState.scrollToPage(0) }
+                            }
+                        }
+                    } finally {
+                        paginating = false
                     }
-                    measuredPages = packed
-                    rowStarts = starts
-                    lastChapterKey = currentIndex
-                    lastContentKey = displayContent
-                    if (viewportOnly) {
-                        // EXACT: the page that now contains the same global row.
-                        val target = starts.indexOfLast { it <= savedRow }.coerceAtLeast(0)
-                        pagerState.scrollToPage(target)
-                        // La restauración por fila sustituye a la basada en
-                        // ratio que applyPrefs dejó pendiente.
-                        pendingScroll = 0f
-                    } else if (pendingScroll > 0f && pendingScrollChapter == currentIndex && packed.size > 1) {
-                        pagerState.scrollToPage(
-                            (pendingScroll * (packed.size - 1)).roundToInt().coerceIn(0, packed.size - 1),
-                        )
-                        pendingScroll = 0f
-                    } else {
-                        pagerState.scrollToPage(0)
-                    }
-                    paginating = false
                 }
                 PagedReaderBody(
                     pages = measuredPages,
                     pagerState = pagerState,
-                    highlights = highlights,
-                    ttsWord = ttsWord,
+                    searchMatches = searchMatches,
+                    searchIndex = searchIndex,
+                    ttsWord = { ttsWord },
                     theme = theme,
                     fontSize = fontSize,
                     serif = serif,
@@ -976,7 +1046,7 @@ fun ReaderScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         IconButton(
-                            onClick = { saveProgressNow(); onBack() },
+                            onClick = { saveProgressNow(force = true); onBack() },
                             colors = chromeButtonColors,
                         ) {
                             Icon(
@@ -988,7 +1058,7 @@ fun ReaderScreen(
                         Column(
                             Modifier
                                 .weight(1f)
-                                .clickable { saveProgressNow(); onOpenWork() },
+                                .clickable { saveProgressNow(force = true); onOpenWork() },
                         ) {
                             Text(
                                 workTitle.ifBlank { "Cargando…" },
@@ -1337,7 +1407,7 @@ fun ReaderScreen(
                         ratio = { currentRatio },
                         paged = paged,
                         pageCount = measuredPages.size,
-                        currentPage = pagerState.currentPage,
+                        currentPage = { pagerState.currentPage },
                         color = readerMuted(readerBgColor(theme), readerAccentColor(theme), 0.8f),
                         trackColor = readerMuted(readerBgColor(theme), readerFgColor(theme), 0.12f),
                     )
@@ -1358,7 +1428,7 @@ fun ReaderScreen(
                             ratio = { currentRatio },
                             paged = paged,
                             pageCount = measuredPages.size,
-                            currentPage = pagerState.currentPage,
+                            currentPage = { pagerState.currentPage },
                             color = readerFgColor(theme),
                             modifier = Modifier
                                 .weight(1f)
@@ -1588,7 +1658,11 @@ fun ReaderScreen(
     // ---- Chapters sheet ----
     if (showChapters) {
         val sheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden)
-        val downloadedIds = remember(workId) { store.downloadedChapterIds(workId) }
+        // IO fuera de composición: descargar el índice puede parsear el JSON
+        // grande de descargas si el warm-up aún no terminó (freeze al abrir).
+        val downloadedIds by produceState<Set<Int>>(emptySet(), workId) {
+            value = withContext(Dispatchers.IO) { store.downloadedChapterIds(workId) }
+        }
         AdaptiveSheet(onDismissRequest = { showChapters = false }) {
             Text(
                 "Capítulos",
@@ -1750,7 +1824,7 @@ fun ReaderScreen(
     }
 
     DisposableEffect(Unit) {
-        onDispose { saveProgressNow() }
+        onDispose { saveProgressNow(force = true) }
     }
 }
 

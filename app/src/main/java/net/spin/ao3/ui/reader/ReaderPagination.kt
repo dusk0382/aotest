@@ -329,7 +329,9 @@ internal fun linesToAnnotated(
         }
     }
     val base = builder.toAnnotatedString()
-    if (highlights.isEmpty()) return base
+    // Antes: retorno temprano si no había highlights de búsqueda ⇒ el TTS en
+    // paginado nunca se marcaba. Ahora manda tener highlights O palabra.
+    if (highlights.isEmpty() && ttsWord.isBlank()) return base
     return buildAnnotatedString {
         append(base)
             highlights.forEach { (range, alpha) ->

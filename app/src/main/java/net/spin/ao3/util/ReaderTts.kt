@@ -27,7 +27,7 @@ fun rememberReaderTts(
 }
 
 class ReaderTts(
-    context: Context,
+    private val context: Context,
     private val onUtteranceDone: () -> Unit,
     private val onWordRange: (String) -> Unit = {},
 ) {
@@ -55,7 +55,10 @@ class ReaderTts(
     private var queue = ArrayDeque<String>()
     private var currentChunk: String? = null
 
-    init {
+    // Lazy: el motor solo se enlaza al primer speak(). Abrir el lector sin
+    // TTS (lo habitual) ya no paga el bind asíncrono al servicio de voz.
+    private fun ensureEngine() {
+        if (engine != null) return
         engine = TextToSpeech(context) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 ready = true
@@ -72,6 +75,7 @@ class ReaderTts(
 
     /** Starts reading [text], replacing any current speech. */
     fun speak(text: String, rate: Float) {
+        ensureEngine()
         lastText = text
         lastRate = rate
         error = null

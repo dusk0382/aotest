@@ -201,9 +201,8 @@ internal fun ReaderPreview(
     serif: Boolean,
     margins: Int,
 ) {
-    val (bgHex, fgHex, _) = readerPalette(theme)
-    val bg = Color(android.graphics.Color.parseColor(bgHex))
-    val fg = Color(android.graphics.Color.parseColor(fgHex))
+    val bg = readerBgColor(theme)
+    val fg = readerFgColor(theme)
     val family = if (serif) FontFamily.Serif else FontFamily.SansSerif
     val horizontalPad = when (margins) {
         0 -> 12.dp

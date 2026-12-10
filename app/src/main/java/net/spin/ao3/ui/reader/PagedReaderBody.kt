@@ -166,11 +166,13 @@ internal fun ReaderProgressBar(
     ratio: () -> Float,
     paged: Boolean,
     pageCount: Int,
-    currentPage: Int,
+    /** Lambda: leer currentPage aquí suscribe solo esta hoja, no la raíz. */
+    currentPage: () -> Int,
     color: Color,
     trackColor: Color,
 ) {
-    val visible = if (paged && pageCount > 1) currentPage / (pageCount - 1).toFloat() else ratio()
+    val page = currentPage()
+    val visible = if (paged && pageCount > 1) page / (pageCount - 1).toFloat() else ratio()
     LinearProgressIndicator(
         progress = { visible.coerceIn(0f, 1f) },
         modifier = Modifier.fillMaxWidth().height(2.dp),
@@ -186,14 +188,16 @@ internal fun ReaderProgressLabel(
     ratio: () -> Float,
     paged: Boolean,
     pageCount: Int,
-    currentPage: Int,
+    /** Lambda: leer currentPage aquí suscribe solo esta hoja, no la raíz. */
+    currentPage: () -> Int,
     color: Color,
     modifier: Modifier = Modifier,
 ) {
-    val visible = if (paged && pageCount > 1) currentPage / (pageCount - 1).toFloat() else ratio()
+    val page = currentPage()
+    val visible = if (paged && pageCount > 1) page / (pageCount - 1).toFloat() else ratio()
     Text(
         "Cap. $chapter/$chapters · ${(visible * 100).roundToInt()} %" +
-            if (paged && pageCount > 1) " · Pág. ${currentPage + 1}/$pageCount" else "",
+            if (paged && pageCount > 1) " · Pág. ${page + 1}/$pageCount" else "",
         color = color,
         style = MaterialTheme.typography.titleSmall,
         modifier = modifier,
@@ -208,8 +212,10 @@ internal fun ReaderProgressLabel(
 internal fun PagedReaderBody(
     pages: List<List<Line>>,
     pagerState: PagerState,
-    highlights: List<Pair<IntRange, Float>>,
-    ttsWord: String,
+    searchMatches: List<SearchMatch>,
+    searchIndex: Int,
+    /** Lambda: ttsWord se lee dentro de la página, no en la raíz del lector. */
+    ttsWord: () -> String,
     theme: Store.ReaderTheme,
     fontSize: Int,
     serif: Boolean,
@@ -217,10 +223,9 @@ internal fun PagedReaderBody(
     margins: Int,
     toggleChrome: () -> Unit,
 ) {
-    val (bgHex, fgHex, accentHex) = readerPalette(theme)
-    val bg = Color(android.graphics.Color.parseColor(bgHex))
-    val fg = Color(android.graphics.Color.parseColor(fgHex))
-    val accent = Color(android.graphics.Color.parseColor(accentHex))
+    // Colores precomputados (readerColors): parseColor ×3 por recomposición
+    // era trabajo repetido en cada frame del settle del pager.
+    val (bg, fg, accent) = readerColors.getValue(theme)
     // Degenerate pack (empty chapter, zero-height viewport): the pager would
     // coerce its count to 1 and index pages[0] on an empty list (crash). Render
     // nothing instead; the reader chrome stays usable.
@@ -246,7 +251,10 @@ internal fun PagedReaderBody(
                 .fillMaxSize()
                 // Manga-style tap zones: left third = previous page, right
                 // third = next page, middle = toggle the chrome bars.
-                .pointerInput(pagerState) {
+                // pages.size en la key: sin él, el detector capturaba el tamaño
+                // del primer capítulo compuesto en este slot y los cuartos de
+                // tap obedecían a la frontera vieja tras cambiar de capítulo.
+                .pointerInput(pagerState, pages.size) {
                     detectTapGestures { offset ->
                         // Tap zones 25/50/25: ONLY the side quarters turn the
                         // page; the wide middle band toggles the chrome bars.
@@ -276,6 +284,19 @@ internal fun PagedReaderBody(
             // A rare oversized line (huge paragraph or <pre> block) still gets
             // a per-page scroll fallback so no text is unreachable.
             val pageScroll = remember { ScrollState(0) }
+            // Highlights SOLO de esta página (antes la misma lista filtrada a
+            // la página actual se aplicaba a las ±1 compuestas: marcas fantasma
+            // en offsets ajenos durante el swipe).
+            val pageHighlights = remember(searchMatches, searchIndex, page) {
+                searchMatches.filter { it.page == page }.map { m ->
+                    (m.start until m.end) to
+                        if (searchIndex in searchMatches.indices && searchMatches[searchIndex] == m) 0.6f else 0.28f
+                }
+            }
+            // La palabra del TTS solo se marca en la página en curso. Ojo: sigue
+            // siendo la PRIMERA ocurrencia en la página (indexOf en
+            // linesToAnnotated) — la posición exacta exigiría offsets del TTS.
+            val spokenWord = if (page == pagerState.currentPage) ttsWord() else ""
             Column(
                 Modifier
                     .fillMaxSize()
@@ -283,7 +304,7 @@ internal fun PagedReaderBody(
                     .padding(horizontal = horizontalPad, vertical = 16.dp),
             ) {
                 Text(
-                    text = linesToAnnotated(pages[page], fontSize, fg, accent, readerBgColor(theme), highlights, ttsWord),
+                    text = linesToAnnotated(pages[page], fontSize, fg, accent, readerBgColor(theme), pageHighlights, spokenWord),
                     style = TextStyle(
                         color = fg,
                         fontSize = fontSize.sp,

@@ -171,11 +171,16 @@ internal fun ReaderWebViewHost(
     backgroundColor: Int,
     htmlToLoad: String,
     contentKey: String,
+    /** Capítulo aún en camino: el WebView se CREA ya (su init Chromium se
+     *  solapa con la red) pero no carga el placeholder; el efecto de abajo
+     *  carga el documento real en cuanto llega. */
+    hasContent: Boolean,
     prefsJson: String,
     onPageFinished: () -> Unit,
     onToggleChrome: () -> Unit,
     onFindResult: (Int, Int) -> Unit,
-    ttsWord: String,
+    /** Lambda: leer la palabra aquí suscribe solo este host, no todo el lector. */
+    ttsWord: () -> String,
     onJsFindResult: (Int) -> Unit,
     onScrollRatio: (Float) -> Unit,
     onOpenLink: (String) -> Unit,
@@ -187,7 +192,7 @@ internal fun ReaderWebViewHost(
     val currentPrefsJson by rememberUpdatedState(prefsJson)
     val currentOnFindResult by rememberUpdatedState(onFindResult)
     val currentOnJsFindResult by rememberUpdatedState(onJsFindResult)
-    val currentTtsWord by rememberUpdatedState(ttsWord)
+    val currentHasContent by rememberUpdatedState(hasContent)
     val currentOnScrollRatio by rememberUpdatedState(onScrollRatio)
     val currentOnOpenLink by rememberUpdatedState(onOpenLink)
     // Tracks the exact content already loaded into the WebView, so the initial
@@ -258,8 +263,10 @@ internal fun ReaderWebViewHost(
                     }
                 }
                 webView.value = this
-                loadedContentKey = currentContentKey
-                loadDataWithBaseURL(BASE_URL, currentHtml, "text/html", "UTF-8", null)
+                if (currentHasContent) {
+                    loadedContentKey = currentContentKey
+                    loadDataWithBaseURL(BASE_URL, currentHtml, "text/html", "UTF-8", null)
+                }
             }
         },
         update = { wv ->
@@ -268,7 +275,7 @@ internal fun ReaderWebViewHost(
             wv.setBackgroundColor(backgroundColor)
             // Safety net: if the WebView somehow lost its content (url cleared),
             // restore it. Guarded by loadedContentKey so we never double-load.
-            if (wv.url.isNullOrEmpty() && loadedContentKey != currentContentKey) {
+            if (currentHasContent && wv.url.isNullOrEmpty() && loadedContentKey != currentContentKey) {
                 loadedContentKey = currentContentKey
                 wv.loadDataWithBaseURL(BASE_URL, currentHtml, "text/html", "UTF-8", null)
             }
@@ -282,7 +289,7 @@ internal fun ReaderWebViewHost(
     // Reload ONLY when the content actually changed (new chapter / translation).
     LaunchedEffect(contentKey) {
         val wv = webView.value ?: return@LaunchedEffect
-        if (loadedContentKey != contentKey) {
+        if (currentHasContent && loadedContentKey != contentKey) {
             loadedContentKey = contentKey
             wv.loadDataWithBaseURL(BASE_URL, htmlToLoad, "text/html", "UTF-8", null)
         }
@@ -295,9 +302,9 @@ internal fun ReaderWebViewHost(
         applyPrefs(wv)
     }
 
-    LaunchedEffect(ttsWord) {
+    LaunchedEffect(ttsWord()) {
         val wv = webView.value ?: return@LaunchedEffect
-        wv.evaluateJavascript(jsHighlightTtsWord(currentTtsWord), null)
+        wv.evaluateJavascript(jsHighlightTtsWord(ttsWord()), null)
     }
 }
 
