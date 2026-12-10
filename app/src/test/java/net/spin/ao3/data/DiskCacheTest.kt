@@ -113,6 +113,16 @@ class DiskCacheTest {
     }
 
     @Test
+    fun `only an explicit token rejection counts as retryable`() {
+        val client = Ao3Client()
+        assertTrue(client.isInvalidAuthToken("<title>Invalid authenticity token</title>"))
+        assertTrue(client.isInvalidAuthToken("Can't verify authenticity token"))
+        // Un 5xx/timeout genérico NO es token: reintentar el POST duplicaría.
+        assertTrue(client.isInvalidAuthToken("HTTP 500").not())
+        assertTrue(client.isInvalidAuthToken("").not())
+    }
+
+    @Test
     fun `author works page url appends page param only for later pages`() {
         val client = Ao3Client()
         val page1 = client.authorPageUrl("Sable_Scribe", "works")

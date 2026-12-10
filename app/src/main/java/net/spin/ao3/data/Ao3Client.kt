@@ -81,6 +81,7 @@ class Ao3Client(
         const val TAG = "Ao3Client"
         const val GLOBAL_DEADLINE_MS = 45_000L
         const val POST_DEADLINE_MS = 30_000L
+        const val TOKEN_MAX_AGE_MS = 5 * 60 * 1000L
 
         // A REAL browser User-Agent. Cloudflare gives "AO3-Lector/0.1 (personal
         // reader app; okhttp)" a low bot-trust score and slow-stalls it
@@ -402,6 +403,11 @@ class Ao3Client(
                     }
                     val b = response.body?.string() ?: ""
                     if (!response.isSuccessful && response.code != 302 && response.code != 303) {
+                        // Token CSRF caducado/rechazado: el servidor NO procesó
+                        // nada (422 de Rails), así que reintentar con un token
+                        // fresco es seguro. Cualquier otro fallo no se reintenta:
+                        // el POST pudo llegar y duplicaría la acción.
+                        if (isInvalidAuthToken(b)) throw InvalidAuthenticityTokenException()
                         throw IOException("HTTP ${response.code} al enviar el formulario")
                     }
                     b
@@ -438,6 +444,17 @@ class Ao3Client(
     /** Thrown when AO3/Cloudflare rate-limits the app (HTTP 429) so retries honor Retry-After. */
     private class RateLimitedException(val retryAfterMillis: Long) :
         IOException("HTTP 429 (rate limit)")
+
+    /** El POST llegó pero AO3 rechazó el token (422): nada se procesó, seguro
+     *  de reintentar una vez con página fresca. Distinto de un timeout, donde
+     *  el resultado es desconocido y reintentar duplicaría. */
+    private class InvalidAuthenticityTokenException :
+        IOException("Token de sesión caducado")
+
+    internal fun isInvalidAuthToken(body: String): Boolean =
+        body.contains("Invalid authenticity token", ignoreCase = true) ||
+            body.contains("Can't verify authenticity token", ignoreCase = true) ||
+            body.contains("invalid_authenticity_token", ignoreCase = true)
 
     /**
      * Cloudflare serves 520/521/522/525 error pages and "Just a moment"
@@ -896,6 +913,7 @@ class Ao3Client(
             }
         }
         val html = get(url, disk = workDisk, allowStaleOnError = true)
+        captureToken(url, html)
         val detail = withContext(Dispatchers.IO) { Ao3Parser.parseWorkDetail(html, id) }
             ?: throw IOException("No se pudo interpretar la obra $id")
         workCache.put(id, detail)
@@ -916,6 +934,7 @@ class Ao3Client(
         chapterCache.invalidatePrefix("$id#")
         val url = "https://archiveofourown.org/works/$id"
         val html = get(url, disk = null, allowStaleOnError = true)
+        captureToken(url, html)
         val detail = withContext(Dispatchers.IO) { Ao3Parser.parseWorkDetail(html, id) }
             ?: throw IOException("No se pudo interpretar la obra $id")
         workCache.put(id, detail)
@@ -1058,6 +1077,7 @@ class Ao3Client(
         val cacheKey = "$workId#${chapter.chapterId ?: chapter.url ?: chapter.index}"
         chapterCache.get(cacheKey)?.let { return it }
         val html = get(url, allowStaleOnError = true)
+        captureToken(url, html)
         val (content, title) = withContext(Dispatchers.IO) { Ao3Parser.parseChapter(html) }
         val ready = chapter.copy(
             title = title ?: chapter.title,
@@ -1106,42 +1126,56 @@ class Ao3Client(
         } else {
             "https://archiveofourown.org/works/$workId"
         }
-        // Página FRESCA (disk = null): el authenticity_token va ligado a la
-        // cookie de sesión, así que un HTML servido desde la caché de disco
-        // (TTL de días) puede traer un token caducado frente a la sesión
-        // actual → rechazo intermitente e inexplicable del comentario.
+        suspend fun submit(token: String, action: String): String? {
+            val fields = linkedMapOf<String, String>()
+            fields["authenticity_token"] = token
+            fields["comment[name]"] = name
+            fields["comment[email]"] = email
+            fields["comment[comment_content]"] = content
+            fields["comment[anonymous]"] = "0"
+            if (replyTo != null) fields["comment[reply_to]"] = replyTo.toString()
+            fields["commit"] = "Comment"
+
+            val body = post("https://archiveofourown.org$action", fields)
+            // A new comment invalidates the cached thread for that chapter —
+            // memory AND disk: sin borrar el disco, el reload de la ficha servía
+            // el hilo anterior durante todo el TTL y tu comentario no aparecía.
+            val error = RE_COMMENT_ERROR.find(body)
+            if (error == null && chapterId != null) {
+                commentsCache.invalidate(chapterId)
+                commentsDisk?.invalidate(
+                    "https://archiveofourown.org/comments/show_comments?chapter_id=$chapterId",
+                )
+            }
+            return error?.let {
+                RE_ERROR_DIV
+                    .find(body)?.groupValues?.get(1)?.let { m -> JsoupText(m) }
+                    ?: "AO3 rechazó el comentario. Revisa que nombre y email sean válidos."
+            }
+        }
+
+        // Token capturado en la descarga normal de la página (reciente): el
+        // POST va directo. Solo si AO3 lo rechaza EXPLÍCITAMENTE (422: nada
+        // procesado) se reintenta una vez con página fresca; ante timeout u
+        // otro error el POST no se repite jamás (duplicaría el comentario).
+        // Sin token capturado: página fresca (disk=null), como siempre — el
+        // token va ligado a la sesión y un HTML de disco de días puede traerlo
+        // caducado.
+        val captured = capturedToken(pageUrl)
+        if (captured != null) {
+            try {
+                return submit(captured.token, captured.action ?: "/works/$workId/comments")
+            } catch (e: InvalidAuthenticityTokenException) {
+                // Sigue al camino fresco de abajo (una sola vez).
+            }
+        }
         val page = get(pageUrl, disk = null)
+        captureToken(pageUrl, page)
         val token = extractAuthToken(page)
         val action = RE_COMMENT_FORM.find(page)
             ?.groupValues?.get(1)
             ?: "/works/$workId/comments"
-
-        val fields = linkedMapOf<String, String>()
-        fields["authenticity_token"] = token
-        fields["comment[name]"] = name
-        fields["comment[email]"] = email
-        fields["comment[comment_content]"] = content
-        fields["comment[anonymous]"] = "0"
-        if (replyTo != null) fields["comment[reply_to]"] = replyTo.toString()
-        fields["commit"] = "Comment"
-
-        val body = post("https://archiveofourown.org$action", fields)
-        // A new comment invalidates the cached thread for that chapter —
-        // memory AND disk: sin borrar el disco, el reload de la ficha servía
-        // el hilo anterior durante todo el TTL y tu comentario no aparecía.
-        val error = RE_COMMENT_ERROR
-            .find(body)
-        if (error == null && chapterId != null) {
-            commentsCache.invalidate(chapterId)
-            commentsDisk?.invalidate(
-                "https://archiveofourown.org/comments/show_comments?chapter_id=$chapterId",
-            )
-        }
-        return error?.let {
-            RE_ERROR_DIV
-                .find(body)?.groupValues?.get(1)?.let { m -> JsoupText(m) }
-                ?: "AO3 rechazó el comentario. Revisa que nombre y email sean válidos."
-        }
+        return submit(token, action)
     }
 
     private fun JsoupText(html: String): String = org.jsoup.Jsoup.parse(html).text().trim()
@@ -1154,37 +1188,89 @@ class Ao3Client(
      * (e.g. "already left kudos" which is not really an error).
      */
     suspend fun postKudos(workId: Long): String? {
-        // Página FRESCA (disk = null): mismo motivo que en postComment — el
-        // token CSRF de una copia cacheada puede estar caducado.
-        val page = get("https://archiveofourown.org/works/$workId", disk = null)
+        val url = "https://archiveofourown.org/works/$workId"
+
+        suspend fun submitKudos(token: String): String? {
+            val fields = linkedMapOf(
+                "authenticity_token" to token,
+                "kudo[commentable_id]" to workId.toString(),
+                "kudo[commentable_type]" to "Work",
+                "commit" to "Kudos ♥",
+            )
+            val body = post("https://archiveofourown.org/kudos", fields)
+            val result = when {
+                body.contains("You have already left kudos") -> "Ya habías dejado kudos en esta obra ❤"
+                body.contains("doesn't exist") -> "La obra ya no existe"
+                RE_ERROR_DIV_PLAIN.containsMatchIn(body) ->
+                    RE_ERROR_DIV
+                        .find(body)?.groupValues?.get(1)?.let { JsoupText(it) }
+                        ?: "AO3 no pudo registrar el kudo"
+                else -> null
+            }
+            if (result == null) {
+                // El contador cacheado quedó viejo: fuera memoria y disco.
+                workCache.invalidate(workId)
+                workDisk?.invalidate(url)
+            }
+            return result
+        }
+
+        // Token capturado al descargar la ficha (reciente): directo al POST,
+        // con el mismo reintento único ante rechazo explícito que en comentarios.
+        val captured = capturedToken(url)
+        if (captured != null) {
+            try {
+                return submitKudos(captured.token)
+            } catch (e: InvalidAuthenticityTokenException) {
+                // Sigue al camino fresco de abajo (una sola vez).
+            }
+        }
+        // Página FRESCA (disk = null): el token CSRF de una copia cacheada
+        // puede estar caducado frente a la sesión actual.
+        val page = get(url, disk = null)
+        captureToken(url, page)
+        // No tirar la página fresca: pasa a ser la copia offline vigente.
+        if (!isAdultGate(page)) workDisk?.put(url, page)
         // Guest kudos are tracked with a cookie; if the form is already gone the
         // visitor has left kudos before.
         if (page.contains("You have already left kudos")) {
             return "Ya habías dejado kudos en esta obra ❤"
         }
-        val token = extractAuthToken(page)
-        val fields = linkedMapOf(
-            "authenticity_token" to token,
-            "kudo[commentable_id]" to workId.toString(),
-            "kudo[commentable_type]" to "Work",
-            "commit" to "Kudos ♥",
-        )
-        val body = post("https://archiveofourown.org/kudos", fields)
-        return when {
-            body.contains("You have already left kudos") -> "Ya habías dejado kudos en esta obra ❤"
-            body.contains("doesn't exist") -> "La obra ya no existe"
-            RE_ERROR_DIV_PLAIN.containsMatchIn(body) ->
-                RE_ERROR_DIV
-                    .find(body)?.groupValues?.get(1)?.let { JsoupText(it) }
-                    ?: "AO3 no pudo registrar el kudo"
-            else -> null
-        }
+        return submitKudos(extractAuthToken(page))
     }
 
     private fun extractAuthToken(page: String): String =
+        extractAuthTokenOrNull(page)
+            ?: throw IOException("No se pudo obtener el token de sesión de AO3")
+
+    private fun extractAuthTokenOrNull(page: String): String? =
         RE_AUTH_TOKEN_A.find(page)?.groupValues?.get(1)
             ?: RE_AUTH_TOKEN_B.find(page)?.groupValues?.get(1)
-            ?: throw IOException("No se pudo obtener el token de sesión de AO3")
+
+    // ---- Token CSRF capturado en fetches normales ---------------------------
+    // Kudos/comentarios pedían antes una SEGUNDA petición serializada solo
+    // para sacar el token de una página que la app ya había descargado.
+    // Capturar token+acción al bajar ficha/capítulo ahorra esa petición
+    // cuando es reciente (<5 min). Si AO3 lo rechaza explícitamente
+    // (InvalidAuthenticityTokenException) se reintenta con página fresca;
+    // ante cualquier otro error NO hay reintento (el POST no es idempotente).
+    private data class CapturedToken(val token: String, val action: String?, val at: Long)
+
+    private val tokenCache = mutableMapOf<String, CapturedToken>()
+
+    private fun captureToken(pageUrl: String, html: String) {
+        val token = extractAuthTokenOrNull(html) ?: return
+        val captured = CapturedToken(
+            token = token,
+            action = RE_COMMENT_FORM.find(html)?.groupValues?.get(1),
+            at = System.currentTimeMillis(),
+        )
+        synchronized(tokenCache) { tokenCache[pageUrl] = captured }
+    }
+
+    private fun capturedToken(pageUrl: String): CapturedToken? =
+        synchronized(tokenCache) { tokenCache[pageUrl] }
+            ?.takeIf { System.currentTimeMillis() - it.at <= TOKEN_MAX_AGE_MS }
 }
 
 /** Search outcome: results + whether tag filters were actually applied by AO3. */
