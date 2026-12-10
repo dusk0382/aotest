@@ -1776,3 +1776,39 @@ rol tonal propio) repetida con significado en toda la app:
 - **Tarjetas de obra** (búsqueda/autor): 16→20dp (largeIncreased).
 - API note: el tipo de MaterialShapes es `androidx.graphics.shapes.RoundedPolygon`
   (graphics-shapes), NO `androidx.compose.ui.graphics.shapes`.
+
+## Ronda 2026-12-10 — UI expresiva acotada sobre la rama perf
+
+Cierre de la auditoría visual en dispositivo (Redmi 9A) de la sesión anterior,
+con cambios pequeños y verificables en vez de un rediseño:
+
+- **Progreso visible**: la onda de Inicio (héroe y filas) y de Biblioteca usaba
+  los colores por defecto del indicador y desaparecía sobre los containers
+  tonales (al 0 % solo se veía el punto final). Ahora lleva `color` del rol
+  del acento y track sólido por blend opaco `lerp(container, tinta, 0.22)`
+  (docs/UI.md §2: nada de `copy(alpha=…)` para fondos; el track se pinta solo
+  sobre su tarjeta, así que el blend es el equivalente opaco exacto). La fila
+  suma `onCard` a `WorkAccent` para tener la tinta de su propia tarjeta.
+- **Héroe de Inicio tocable entero**: el `Surface` del héroe abre el capítulo
+  (como ya hacía la fila), y el título pasa a `onPrimaryContainer` para no
+  mezclar la tinta de `surface` sobre `primaryContainer`.
+- **Motion de posición**: `animateItem()` en héroe/filas de Inicio y en las
+  filas de Biblioteca (grids por chunked), para que el borrado/reordenado se
+  lea como desplazamiento y no como salto.
+- **Buscar en el mismo lienzo**: el Scaffold pasa de
+  `surfaceContainerLowest` (casi negro en oscuro) a `surface`, como Inicio y
+  la ficha; las tarjetas (`surfaceContainer`) quedan un paso por encima. El
+  esqueleto de carga se centra (spinner + texto en fila) y adopta superficie
+  y forma de `WorkCard` para no cambiar de paso al llegar resultados.
+- **Biblioteca**: `LibraryRowCard` pasa de `medium` a `largeIncreased`, la
+  misma forma que las tarjetas de obra.
+- **Barra inferior**: colores explícitos del ítem seleccionado
+  (`onPrimaryContainer` sobre indicador `primaryContainer`), en vez del
+  defecto.
+- Verificación: `:app:testDebugUnitTest` y `:app:assembleDebug` en verde.
+  La instalación en el Redmi 9A quedó pendiente al cerrar (sin dispositivo
+  conectado): el baile de firma/debug↔release sigue la receta de
+  TESTING.md §5. Lección de API: `javap` sobre la clase confirma que existe,
+  pero los nombres de parámetros hay que confirmarlos en la firma —
+  `ShortNavigationBarItemDefaults.colors` usa `selectedIndicatorColor`,
+  no `indicatorColor` (error de compilación cazado por el test local).

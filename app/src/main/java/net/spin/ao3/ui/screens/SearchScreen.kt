@@ -318,9 +318,9 @@ fun SearchScreen(
     val activeFilterCount = activeFilterCount(currentFilters)
 
     Scaffold(
-        // Fondo un paso por debajo de las tarjetas (surfaceContainerLow):
-        // cada resultado se lee como un objeto, no como texto flotando.
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+        // Mismo lienzo que Inicio y la ficha (surface): las tarjetas van un
+        // paso por encima (surfaceContainer) y se leen como objetos.
+        containerColor = MaterialTheme.colorScheme.surface,
         topBar = {
             val searchBarState = rememberSearchBarState()
             val queryState = rememberTextFieldState(queryDraft)
@@ -1020,16 +1020,25 @@ private fun SearchLoadingState() {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        LoadingIndicator(Modifier.size(32.dp))
-        Text(
-            "Buscando obras…",
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            LoadingIndicator(Modifier.size(32.dp))
+            Spacer(Modifier.width(10.dp))
+            Text(
+                "Buscando obras…",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         repeat(4) {
             Surface(
-                shape = MaterialTheme.shapes.medium,
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                // Mismo paso y forma que WorkCard: al llegar los resultados la
+                // tarjeta no cambia de superficie ni de esquinas.
+                shape = MaterialTheme.shapes.largeIncreased,
+                color = MaterialTheme.colorScheme.surfaceContainer,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {

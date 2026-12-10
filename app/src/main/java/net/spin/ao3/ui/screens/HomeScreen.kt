@@ -60,6 +60,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
@@ -156,7 +157,7 @@ fun HomeScreen(
                     if (wide) {
                         item(key = "hero") {
                             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                                Box(Modifier.weight(2f)) {
+                                Box(Modifier.weight(2f).animateItem()) {
                                     ContinueReadingHero(
                                         entry = history.first(),
                                         onOpen = onOpenReader,
@@ -171,6 +172,7 @@ fun HomeScreen(
                                 entry = history.first(),
                                 onOpen = onOpenReader,
                                 onRemove = ::removeHistoryEntry,
+                                modifier = Modifier.animateItem(),
                             )
                         }
                     }
@@ -188,7 +190,7 @@ fun HomeScreen(
                         items(restPairs, key = { it.first().id }) { pair ->
                             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                                 for (entry in pair) {
-                                    Box(Modifier.weight(1f)) {
+                                    Box(Modifier.weight(1f).animateItem()) {
                                         ContinueReadingRow(
                                             entry = entry,
                                             onOpen = onOpenReader,
@@ -205,6 +207,7 @@ fun HomeScreen(
                                 entry = entry,
                                 onOpen = onOpenReader,
                                 onRemove = ::removeHistoryEntry,
+                                modifier = Modifier.animateItem(),
                             )
                         }
                     }
@@ -319,6 +322,7 @@ private fun ContinueReadingHero(
         ),
         color = colors.primaryContainer,
         contentColor = colors.onPrimaryContainer,
+        onClick = { onOpen(entry.id, entry.chapterIndex) },
     ) {
         Column(Modifier.padding(20.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
@@ -345,7 +349,7 @@ private fun ContinueReadingHero(
                     Text(
                         entry.title,
                         style = MaterialTheme.typography.headlineSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = colors.onPrimaryContainer,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.semantics { heading() },
@@ -361,7 +365,14 @@ private fun ContinueReadingHero(
                 style = MaterialTheme.typography.bodyMedium,
             )
             Spacer(Modifier.height(16.dp))
-            LinearWavyProgressIndicator(progress = { progress })
+            LinearWavyProgressIndicator(
+                progress = { progress },
+                // Track sólido: blend opaco del container hacia su tinta (regla
+                // de superficies sólidas de docs/UI.md §2). Sin él, al 0 % la
+                // onda desaparece y solo se ve el punto final.
+                color = colors.primary,
+                trackColor = lerp(colors.primaryContainer, colors.onPrimaryContainer, 0.22f),
+            )
             Spacer(Modifier.height(20.dp))
             PrimaryCtaButton(onClick = { onOpen(entry.id, entry.chapterIndex) }) {
                 Text(stringResource(R.string.home_continue_chapter, entry.chapterIndex + 1))
@@ -426,13 +437,18 @@ private fun ContinueReadingRow(
                 }
             }
             Spacer(Modifier.height(12.dp))
-            LinearWavyProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+            LinearWavyProgressIndicator(
+                progress = { progress },
+                modifier = Modifier.fillMaxWidth(),
+                color = accent.stamp,
+                trackColor = lerp(accent.card, accent.onCard, 0.22f),
+            )
         }
     }
 }
 
-/** Acento de una obra: color de tarjeta + par del sello, estables por hash. */
-private data class WorkAccent(val card: Color, val stamp: Color, val onStamp: Color)
+/** Acento de una obra: color de tarjeta, su tinta (`onCard`) y par del sello, estables por hash. */
+private data class WorkAccent(val card: Color, val onCard: Color, val stamp: Color, val onStamp: Color)
 
 /**
  * Color y forma del acento de una obra, estables entre sesiones: el hash del
@@ -450,8 +466,8 @@ private fun workAccent(id: Long): Pair<RoundedPolygon, WorkAccent> {
         else -> MaterialShapes.Flower
     }
     val accent = when (((id shr 3) % 2L).toInt()) {
-        0 -> WorkAccent(c.secondaryContainer, c.secondary, c.onSecondary)
-        else -> WorkAccent(c.tertiaryContainer, c.tertiary, c.onTertiary)
+        0 -> WorkAccent(c.secondaryContainer, c.onSecondaryContainer, c.secondary, c.onSecondary)
+        else -> WorkAccent(c.tertiaryContainer, c.onTertiaryContainer, c.tertiary, c.onTertiary)
     }
     return shape to accent
 }

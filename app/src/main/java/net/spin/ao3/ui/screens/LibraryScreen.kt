@@ -83,6 +83,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -300,7 +301,7 @@ private fun LibraryRowCard(
     Surface(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.medium,
+        shape = MaterialTheme.shapes.largeIncreased,
         color = cardColor,
     ) {
         Row(
@@ -336,6 +337,10 @@ private fun LibraryRowCard(
                     LinearWavyProgressIndicator(
                         progress = { progress },
                         modifier = Modifier.fillMaxWidth(),
+                        color = iconContainer,
+                        // Track sólido sobre la tarjeta (docs/UI.md §2): blend
+                        // opaco de cardColor hacia la tinta del sello.
+                        trackColor = lerp(cardColor, iconTint, 0.22f),
                     )
                 }
             }
@@ -354,7 +359,7 @@ private fun <T> LazyListScope.gridItems(
     content: @Composable (T) -> Unit,
 ) {
     items(rows, key = { key(it.first()) }) { row ->
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.animateItem()) {
             row.forEach { value ->
                 Box(Modifier.weight(1f)) { content(value) }
             }
