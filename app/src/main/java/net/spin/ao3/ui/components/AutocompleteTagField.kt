@@ -42,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -142,7 +143,19 @@ fun AutocompleteTagField(
     // Sincronización bidireccional: el estado interno manda, el valor externo
     // sólo se aplica cuando cambia desde fuera (selection de sugerencia, etc.).
     LaunchedEffect(value) {
-        if (queryState.text.toString() != value) queryState.setTextAndPlaceCursorAtEnd(value)
+        if (queryState.text.toString() != value) {
+            // Preservar la selección: el padre normaliza (trim/join) y antes
+            // esto reaplicaba el texto con el cursor saltado al final en
+            // mitad de la edición de un tag.
+            val sel = queryState.selection
+            queryState.edit {
+                replace(0, length, value)
+                selection = TextRange(
+                    start = sel.start.coerceIn(0, value.length),
+                    end = sel.end.coerceIn(0, value.length),
+                )
+            }
+        }
     }
     LaunchedEffect(Unit) {
         snapshotFlow { queryState.text.toString() }.collect { text ->
@@ -154,10 +167,14 @@ fun AutocompleteTagField(
     // Debounced + auto-cancelling fetch: keyed on the term, so each keystroke
     // cancels the previous in-flight request (no stale result can be applied).
     LaunchedEffect(termNow) {
-        suggestions = emptyList()
-        loading = false
         val term = termNow.trim()
-        if (term.length < 2) return@LaunchedEffect
+        if (term.length < 2) {
+            suggestions = emptyList()
+            loading = false
+            return@LaunchedEffect
+        }
+        // No vaciar al teclear: las anteriores quedan visibles durante el
+        // debounce (antes el desplegable parpadeaba en cada tecla).
         delay(300)
         loading = true
         try {

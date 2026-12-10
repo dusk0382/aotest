@@ -101,6 +101,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -161,7 +165,8 @@ fun SearchScreen(
     // Editable copy of the query shown in the search field below the bar.
     var queryDraft by remember(currentFilters.query) { mutableStateOf(currentFilters.query) }
     val scope = rememberCoroutineScope()
-    val online by container.connectivity.online.collectAsState()
+    // `online` se colecta dentro de SearchOfflineBanner (hoja): un toggle de
+    // conectividad ya no recompone esta pantalla entera con su lista.
 
     // Scroll + paginación sobreviven a la navegación vía ScrollStore (key = identidad
     // de la búsqueda), no vía SaveableStateRegistry anidado — este último no
@@ -197,14 +202,22 @@ fun SearchScreen(
         }
     }
 
-    fun fetchFirst() {
+    // Job cancelable: cambiar filtros/orden rápido ya no apila fetches tras
+    // el Mutex que pintan resultados del orden viejo (la ficha ya lo hacía así).
+    var fetchJob by remember { mutableStateOf<Job?>(null) }
+
+    fun fetchFirst(forceRefresh: Boolean = false) {
+        fetchJob?.cancel()
         loading = true
         error = null
         filtersNotApplied = false
-        scope.launch {
+        var thisJob: Job? = null
+        thisJob = scope.launch {
             val t0 = System.currentTimeMillis()
             try {
-                val result = container.client.search(currentFilters, 1, currentSort)
+                val result = container.client.search(
+                    currentFilters, 1, currentSort, forceRefresh = forceRefresh,
+                )
                 results = result.works
                 filtersNotApplied = !result.filtersApplied
                 facets = result.facets
@@ -212,11 +225,20 @@ fun SearchScreen(
                 page = 1
                 noMorePages = false
                 Log.d("SearchScreen", "fetchFirst OK: ${result.works.size} obras en ${System.currentTimeMillis() - t0}ms")
+                // Prefetch de la página 2 en idle (patrón de Autor): el primer
+                // «Cargar más» deja de esperar la red serializada.
+                if (results.size >= 20) {
+                    scope.launch {
+                        runCatching { container.client.search(currentFilters, 2, currentSort) }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.w("SearchScreen", "fetchFirst falló tras ${System.currentTimeMillis() - t0}ms: ${e.message}")
                 error = e.message ?: "Error de red"
             } finally {
-                loading = false
+                if (fetchJob === thisJob) loading = false
             }
             val resetScroll = !restorePending
             if (resetScroll && error == null && results.isNotEmpty()) {
@@ -224,13 +246,16 @@ fun SearchScreen(
             }
             Log.d("SearchScreen", "fetchFirst terminó tras ${System.currentTimeMillis() - t0}ms")
         }
+        fetchJob = thisJob
     }
 
     /** Applies the text in the search field (item: keeps the results + filters). */
     fun submitQuery() {
         val q = queryDraft.trim()
         if (q == currentFilters.query) {
-            fetchFirst()
+            // Reenvío explícito de la MISMA búsqueda: refrescar de verdad
+            // (sin esto devolvía siempre el hit de caché).
+            fetchFirst(forceRefresh = true)
         } else {
             currentFilters = currentFilters.copy(query = q)
         }
@@ -254,6 +279,8 @@ fun SearchScreen(
                     results = results + more.filter { known.add(it.id) }
                     page += 1
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 error = e.message ?: "Error de red"
             } finally {
@@ -376,29 +403,12 @@ fun SearchScreen(
         },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
-            if (!online) {
-                Surface(
-                    shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.tertiaryContainer,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                ) {
-                    Row(
-                        Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(Icons.Default.CloudOff, contentDescription = null, modifier = Modifier.size(17.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            "Sin conexión",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onTertiaryContainer,
-                        )
-                    }
-                }
-            }
+            SearchOfflineBanner(container)
             Box(Modifier.weight(1f)) {
         when {
-            loading -> SearchLoadingState()
+            // Con resultados en pantalla, refetch (filtro/orden/PTR) NO salta a
+            // skeleton: la lista se queda y el PTR de abajo muestra el progreso.
+            loading && results.isEmpty() -> SearchLoadingState()
             error != null && results.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(friendlySearchError(error), textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.error)
@@ -426,6 +436,11 @@ fun SearchScreen(
             // Filas de la cuadrícula pre-partidas en composición (antes se
             // re-chunkeaba la lista en cada recomposición del builder).
             val gridRows = remember(results, columns) { results.chunked(columns) }
+            PullToRefreshBox(
+                isRefreshing = loading,
+                onRefresh = { fetchFirst(forceRefresh = true) },
+                modifier = Modifier.fillMaxSize(),
+            ) {
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
@@ -435,12 +450,12 @@ fun SearchScreen(
                 // Cabecera solo cuando aporta: filtros activos u orden distinto
                 // del default. El recuento «N resultados» no ayuda a elegir.
                 if (activeFilterCount(currentFilters) > 0 || currentSort != SortOption.BEST_MATCH) {
-                    item {
+                    item(key = "activeFilters") {
                         ActiveFilterSummary(currentFilters, currentSort)
                     }
                 }
                 if (filtersNotApplied) {
-                    item {
+                    item(key = "filtersWarning") {
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = MaterialTheme.shapes.small,
@@ -457,17 +472,21 @@ fun SearchScreen(
                     }
                 }
                 if (columns == 1) {
-                    items(results, key = { it.id }) { work ->
+                    items(results, key = { it.id }, contentType = { "card" }) { work ->
                         WorkCard(
                             work = work,
+                            modifier = Modifier.animateItem(),
                             onTagClick = onOpenTag,
                             onAuthorClick = usernameFromAuthorUrl(work.authorUrl)?.let { name -> { onOpenAuthor(name) } },
                             onClick = { onOpenDetail(work.id) },
                         )
                     }
                 } else {
-                    items(gridRows, key = { it.first().id }) { row ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    items(gridRows, key = { it.first().id }, contentType = { "cardRow" }) { row ->
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.animateItem(),
+                        ) {
                             row.forEach { work ->
                                 Box(Modifier.weight(1f)) {
                                     WorkCard(
@@ -482,7 +501,7 @@ fun SearchScreen(
                         }
                     }
                 }
-                item {
+                item(key = "footer") {
                     if (error != null) {
                         Text(
                             friendlySearchError(error),
@@ -491,7 +510,7 @@ fun SearchScreen(
                             modifier = Modifier.padding(vertical = 4.dp),
                         )
                     }
-                    if (loadingMore) {
+                    if (loading || loadingMore) {
                         Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
                             LoadingIndicator(Modifier.size(28.dp))
                         }
@@ -512,6 +531,7 @@ fun SearchScreen(
                         }
                     }
                 }
+            }
             }
         }
     }
@@ -628,31 +648,39 @@ private fun FilterSheet(
     // Prefer the live sidebar facets (with result counts); fall back to the
     // static AO3 option tables when the listing has no filter sidebar.
     fun withCount(label: String, count: Int) = if (count > 0) "$label ($count)" else label
-    val ratingItems: List<FilterOption> =
+    // Memoizadas por facets: la hoja recompone por tecla en los autocompletes
+    // y remapeaba todas las listas en cada recomposición.
+    val ratingItems: List<FilterOption> = remember(effectiveFacets) {
         effectiveFacets?.groups?.firstOrNull { it.kind == FacetKind.RATING }?.include
             ?.map { FilterOption(it.id.toInt(), withCount(it.label, it.count)) }
             ?: RATING_OPTIONS
-    val warningItems: List<FilterOption> =
+    }
+    val warningItems: List<FilterOption> = remember(effectiveFacets) {
         effectiveFacets?.groups?.firstOrNull { it.kind == FacetKind.WARNING }?.include
             ?.map { FilterOption(it.id.toInt(), withCount(it.label, it.count)) }
             ?: WARNING_OPTIONS
-    val categoryItems: List<FilterOption> =
+    }
+    val categoryItems: List<FilterOption> = remember(effectiveFacets) {
         effectiveFacets?.groups?.firstOrNull { it.kind == FacetKind.CATEGORY }?.include
             ?.map { FilterOption(it.id.toInt(), withCount(it.label, it.count)) }
             ?: CATEGORY_OPTIONS
-    val suggestionGroups = effectiveFacets?.groups
-        ?.filter {
-            it.kind == FacetKind.CHARACTER || it.kind == FacetKind.RELATIONSHIP ||
-                it.kind == FacetKind.FREEFORM || it.kind == FacetKind.FANDOM
-        }
-        ?.filter { it.include.isNotEmpty() }
-        ?: emptyList()
+    }
+    val suggestionGroups = remember(effectiveFacets) {
+        effectiveFacets?.groups
+            ?.filter {
+                it.kind == FacetKind.CHARACTER || it.kind == FacetKind.RELATIONSHIP ||
+                    it.kind == FacetKind.FREEFORM || it.kind == FacetKind.FANDOM
+            }
+            ?.filter { it.include.isNotEmpty() }
+            ?: emptyList()
+    }
 
     AdaptiveSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
+                .imePadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 40.dp),
         ) {
@@ -960,6 +988,39 @@ private fun FilterSheet(
                 PrimaryCtaButton(onClick = { onApply(f) }) {
                     Text("Aplicar filtros")
                 }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun SearchOfflineBanner(container: AppContainer) {
+    val online by container.connectivity.online.collectAsState()
+    val motion = MaterialTheme.motionScheme
+    AnimatedVisibility(
+        visible = !online,
+        enter = fadeIn(motion.defaultEffectsSpec()) +
+            expandVertically(motion.defaultSpatialSpec()),
+        exit = fadeOut(motion.defaultEffectsSpec()) +
+            shrinkVertically(motion.defaultSpatialSpec()),
+    ) {
+        Surface(
+            shape = MaterialTheme.shapes.medium,
+            color = MaterialTheme.colorScheme.tertiaryContainer,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        ) {
+            Row(
+                Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Default.CloudOff, contentDescription = null, modifier = Modifier.size(17.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "Sin conexión",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                )
             }
         }
     }

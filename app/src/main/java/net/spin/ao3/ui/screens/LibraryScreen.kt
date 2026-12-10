@@ -1,6 +1,15 @@
 package net.spin.ao3.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -170,8 +179,21 @@ fun LibraryScreen(
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             LibraryTabSelector(selected = tab, onSelect = { tab = it })
-            tabStates.SaveableStateProvider(tab) {
-                when (tab) {
+            val tabMotion = MaterialTheme.motionScheme
+            AnimatedContent(
+                targetState = tab,
+                transitionSpec = {
+                    val dir = if (targetState >= initialState) 1 else -1
+                    (fadeIn(tabMotion.defaultEffectsSpec()) +
+                        slideInHorizontally(tabMotion.defaultSpatialSpec()) { dir * it / 5 }) togetherWith
+                        (fadeOut(tabMotion.defaultEffectsSpec()) +
+                            slideOutHorizontally(tabMotion.defaultSpatialSpec()) { -dir * it / 5 })
+                },
+                label = "libraryTab",
+                modifier = Modifier.weight(1f),
+            ) { currentTab ->
+            tabStates.SaveableStateProvider(currentTab) {
+                when (currentTab) {
                     0 -> FavoritesTab(
                         favorites = favorites,
                         onOpen = onOpenDetail,
@@ -215,6 +237,7 @@ fun LibraryScreen(
                         onExplore = onExplore,
                     )
                 }
+            }
             }
         }
     }
@@ -502,6 +525,21 @@ private fun DownloadsTab(
     val queueState by DownloadQueueService.state.collectAsState()
     val context = androidx.compose.ui.platform.LocalContext.current
 
+    if (loading && downloads.isEmpty()) {
+        // Antes: hueco en blanco hasta que la lectura IO terminaba.
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                LoadingIndicator()
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "Cargando descargas…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        return
+    }
     if (!loading && downloads.isEmpty() && !queueState.active && !queueState.paused) {
         EmptyState(
             icon = Icons.Default.Download,
@@ -601,7 +639,13 @@ private fun DownloadsTab(
                             }
                         },
                     )
-                    AnimatedVisibility(visible = dl.id in expanded) {
+                    AnimatedVisibility(
+                        visible = dl.id in expanded,
+                        enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) +
+                            expandVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
+                        exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
+                            shrinkVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
+                    ) {
                         Column {
                             TextButton(
                                 onClick = {

@@ -109,8 +109,9 @@ fun AuthorScreen(
     // reset the per-author state: on recreation they say how far the previous
     // instance had reached (page reached + scroll position).
     val restoredPage = remember { worksPage }
-    val restoredScroll = remember { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
-    val restoring = remember { restoredPage > 1 || restoredScroll.first > 0 || restoredScroll.second > 0 }
+    // La posición restaurada se lee DENTRO del efecto de restauración (abajo),
+    // no aquí: leer firstVisibleItem* en composición suscribía TODA la pantalla
+    // a cada cambio de primer ítem visible durante el fling.
 
     /** Loads the next page of the author's works (AO3 paginates at 20/page). */
     fun loadMoreWorks() {
@@ -178,6 +179,9 @@ fun AuthorScreen(
     // instance had reached and put the scroll back where the user left it.
     // Runs once per screen instance.
     LaunchedEffect(Unit) {
+        // Primera lectura del scroll restaurado (fuera de composición: sin suscripción).
+        val restoredScroll = listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+        val restoring = restoredPage > 1 || restoredScroll.first > 0 || restoredScroll.second > 0
         if (!restoring) return@LaunchedEffect
         while (worksLoading) delay(50)
         repeat(restoredPage - 1) {
@@ -210,7 +214,15 @@ fun AuthorScreen(
         val p = profile
         when {
             loading -> Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
-                LoadingIndicator()
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    LoadingIndicator()
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        "Cargando autor…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
             error != null && p == null -> Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -302,7 +314,7 @@ fun AuthorScreen(
                             Surface(
                                 shape = MaterialTheme.shapes.medium,
                                 color = MaterialTheme.colorScheme.surfaceContainer,
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.widthIn(max = 640.dp).fillMaxWidth(),
                             ) {
                                 Text(
                                     p.bio,
@@ -355,19 +367,19 @@ fun AuthorScreen(
                     }
                     else -> {
                         if (columns == 1) {
-                            items(works, key = { it.id }) { work ->
+                            items(works, key = { it.id }, contentType = { "card" }) { work ->
                                 WorkCard(
                                     work = work,
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                                    modifier = Modifier.animateItem().padding(horizontal = 16.dp, vertical = 6.dp),
                                     onClick = { onOpenDetail(work.id) },
                                     onTagClick = { tag -> onOpenTag(tag) },
                                     onAuthorClick = null,
                                 )
                             }
                         } else {
-                            items(gridRows, key = { it.first().id }) { row ->
+                            items(gridRows, key = { it.first().id }, contentType = { "cardRow" }) { row ->
                                 Row(
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                                    modifier = Modifier.animateItem().fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
                                     row.forEach { work ->

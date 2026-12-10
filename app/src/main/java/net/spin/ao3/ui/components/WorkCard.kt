@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -66,15 +67,16 @@ fun WorkCard(
     val strWarnings = stringResource(R.string.wc_warnings)
     val strCompleted = stringResource(R.string.wc_completed)
     // Grupos para la hoja «Todos los tags»: mismos roles que la ficha
-    // (paleta consistente; se resuelven en composición, sin remember).
-    val tagGroups = buildList {
+    // (paleta consistente). Memoizados por obra: se construían (con 3 filterNot
+    // sobre las listas de tags) en CADA recomposición de la tarjeta.
+    val tagGroups = remember(work) { buildList {
         if (work.fandoms.isNotEmpty()) add(TagGroup(strFandoms, work.fandoms, colors.secondary, TagChipVariant.FILLED_SECONDARY))
         if (work.characters.isNotEmpty()) add(TagGroup(strCharacters, work.characters, colors.tertiary, TagChipVariant.FILLED_TERTIARY))
-        if (work.relationships.isNotEmpty()) add(TagGroup(strRelationships, work.relationships, MaterialTheme.colorScheme.primary, TagChipVariant.OUTLINED))
+        if (work.relationships.isNotEmpty()) add(TagGroup(strRelationships, work.relationships, colors.primary, TagChipVariant.OUTLINED))
         val freeforms = work.otherTags.filterNot { it in work.relationships || it in work.characters }
         if (freeforms.isNotEmpty()) add(TagGroup(strTags, freeforms, colors.onSurfaceVariant, TagChipVariant.OUTLINED))
-        if (work.warnings.isNotEmpty()) add(TagGroup(strWarnings, work.warnings, MaterialTheme.colorScheme.error, TagChipVariant.TINTED))
-    }
+        if (work.warnings.isNotEmpty()) add(TagGroup(strWarnings, work.warnings, colors.error, TagChipVariant.TINTED))
+    } }
 
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -224,6 +226,7 @@ private fun AllTagsSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
+                .imePadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 40.dp),
         ) {

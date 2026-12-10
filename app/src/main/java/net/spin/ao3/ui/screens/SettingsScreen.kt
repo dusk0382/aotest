@@ -5,6 +5,12 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +25,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -71,6 +78,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -143,11 +151,9 @@ fun SettingsScreen(
     // Reportar si hay una subpágina abierta para que MainActivity esconda la
     // píldora de navegación (navega con estado interno, no empuja rutas).
     // En two-pane la página convive con el índice: ahí la píldora puede quedarse.
-    val config = LocalConfiguration.current
-    DisposableEffect(page, config) {
-        onSubpageChange(page != null && config.screenWidthDp < 840)
-        onDispose { onSubpageChange(false) }
-    }
+    // OJO: se reporta desde la rama BoxWithConstraints de abajo, que conoce el
+    // twoPane REAL (ancho≥840 Y alto≥480). Antes se usaba screenWidthDp sin
+    // altura y en paisaje bajo la píldora flotaba sobre los controles.
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
@@ -156,6 +162,12 @@ fun SettingsScreen(
         BoxWithConstraints(Modifier.fillMaxSize().padding(padding)) {
             val twoPane = maxWidth >= 840.dp && maxHeight >= 480.dp
             val showBack = !twoPane
+            LaunchedEffect(page, twoPane) {
+                onSubpageChange(page != null && !twoPane)
+            }
+            DisposableEffect(Unit) {
+                onDispose { onSubpageChange(false) }
+            }
             if (twoPane) {
                 Row(Modifier.fillMaxSize()) {
                     Column(
@@ -186,16 +198,30 @@ fun SettingsScreen(
                     }
                 }
             } else {
-                if (page == null) {
-                    SettingsHub(onOpen = { page = it })
-                } else {
-                    SettingsPageContent(
-                        page = page!!, store = store, container = container,
-                        snackbar = snackbar, showBack = true,
-                        onBack = { page = null },
-                        onThemeModeChanged = onThemeModeChanged,
-                        onDynamicColorChanged = onDynamicColorChanged,
-                    )
+                val motion = MaterialTheme.motionScheme
+                AnimatedContent(
+                    targetState = page,
+                    transitionSpec = {
+                        val dir = if (initialState == null) 1 else -1
+                        (fadeIn(motion.defaultEffectsSpec()) +
+                            slideInHorizontally(motion.defaultSpatialSpec()) { dir * it / 5 }) togetherWith
+                            (fadeOut(motion.defaultEffectsSpec()) +
+                                slideOutHorizontally(motion.defaultSpatialSpec()) { -dir * it / 5 })
+                    },
+                    label = "settingsPage",
+                    modifier = Modifier.fillMaxSize(),
+                ) { currentPage ->
+                    if (currentPage == null) {
+                        SettingsHub(onOpen = { page = it })
+                    } else {
+                        SettingsPageContent(
+                            page = currentPage, store = store, container = container,
+                            snackbar = snackbar, showBack = true,
+                            onBack = { page = null },
+                            onThemeModeChanged = onThemeModeChanged,
+                            onDynamicColorChanged = onDynamicColorChanged,
+                        )
+                    }
                 }
             }
         }
@@ -322,6 +348,7 @@ private fun SettingsPageScaffold(
                 .padding(padding)
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
+                .imePadding()
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
             content = content,

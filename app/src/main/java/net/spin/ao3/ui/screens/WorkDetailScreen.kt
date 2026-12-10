@@ -15,6 +15,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -971,7 +974,11 @@ fun WorkDetailScreen(
                 Text(if (replyTo == null) "Deja un comentario" else "Responder")
             },
             text = {
-                Column {
+                Column(
+                    Modifier
+                        .verticalScroll(rememberScrollState())
+                        .imePadding(),
+                ) {
                     Text(
                         "Como invitado (nombre + email; el email no se publica). ${replyTo?.let { "Respondiendo a un comentario." } ?: ""}",
                         style = MaterialTheme.typography.labelSmall,

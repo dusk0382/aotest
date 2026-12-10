@@ -20,7 +20,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Close
@@ -80,7 +87,9 @@ fun HomeScreen(
     onOpenReader: (Long, Int) -> Unit,
 ) {
     val store = container.store
-    val online by container.connectivity.online.collectAsState()
+    // `online` se colecta dentro de HomeHeader (hoja): un toggle de red ya no
+    // recompone esta pantalla con su lista de continuar leyendo.
+    val searchFocus = remember { FocusRequester() }
     var history by remember { mutableStateOf(store.history()) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -125,10 +134,11 @@ fun HomeScreen(
                 item(key = "header") {
                     HomeHeader(
                         wide = wide,
+                        container = container,
+                        searchFocusRequester = searchFocus,
                         onSearch = { q ->
                             if (q.isNotBlank()) onSearch(q.trim(), SortOption.BEST_MATCH)
                         },
-                        online = online,
                     )
                 }
                 if (history.isEmpty()) {
@@ -137,6 +147,8 @@ fun HomeScreen(
                             icon = Icons.AutoMirrored.Filled.MenuBook,
                             title = stringResource(R.string.home_empty_title),
                             description = stringResource(R.string.home_empty_desc),
+                            actionLabel = "Buscar obras",
+                            onAction = { searchFocus.requestFocus() },
                         )
                     }
                 }
@@ -205,7 +217,13 @@ fun HomeScreen(
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
 @Composable
-private fun HomeHeader(wide: Boolean, online: Boolean, onSearch: (String) -> Unit) {
+private fun HomeHeader(
+    wide: Boolean,
+    container: AppContainer,
+    searchFocusRequester: FocusRequester,
+    onSearch: (String) -> Unit,
+) {
+    val online by container.connectivity.online.collectAsState()
     val query = rememberTextFieldState()
     // Portada editorial: el nombre de la app a tamaño display (Fraunces), no
     // una etiqueta de barra. Aquí arranca la app: es su momento de mayor voz.
@@ -225,9 +243,14 @@ private fun HomeHeader(wide: Boolean, online: Boolean, onSearch: (String) -> Uni
             onExpandedChange = {},
             colors = standaloneSearchFieldColors(),
             placeholder = { Text(stringResource(R.string.home_search_placeholder)) },
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().focusRequester(searchFocusRequester),
         )
     }
+    val motion = MaterialTheme.motionScheme
+    val badgeEnter = fadeIn(motion.defaultEffectsSpec()) +
+        expandVertically(motion.defaultSpatialSpec())
+    val badgeExit = fadeOut(motion.defaultEffectsSpec()) +
+        shrinkVertically(motion.defaultSpatialSpec())
     if (wide) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -240,16 +263,20 @@ private fun HomeHeader(wide: Boolean, online: Boolean, onSearch: (String) -> Uni
                 search()
             }
             Column(Modifier.weight(2f)) {
-                if (!online) OfflineBadge()
+                AnimatedVisibility(visible = !online, enter = badgeEnter, exit = badgeExit) {
+                    OfflineBadge()
+                }
             }
         }
     } else {
         Column {
             title()
             Spacer(Modifier.height(16.dp))
-            if (!online) {
-                OfflineBadge()
-                Spacer(Modifier.height(12.dp))
+            AnimatedVisibility(visible = !online, enter = badgeEnter, exit = badgeExit) {
+                Column {
+                    OfflineBadge()
+                    Spacer(Modifier.height(12.dp))
+                }
             }
             search()
         }
