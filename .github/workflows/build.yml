@@ -2,10 +2,15 @@ name: Build APK
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ main, master, 'perf/**' ]
     tags: [ 'v*' ]
   pull_request:
   workflow_dispatch:
+    inputs:
+      run_live_tests:
+        description: 'Incluir SearchLiveTest (red real a archiveofourown.org)'
+        type: boolean
+        default: false
 
 jobs:
   build:
@@ -37,10 +42,32 @@ jobs:
 
       # One invocation: configuración cacheada una sola vez y tareas en
       # paralelo (tests + debug + release) en vez de 3 arranques de Gradle.
+      # SearchLiveTest toca AO3 real y añade minutos: fuera salvo opt-in
+      # explícito desde workflow_dispatch.
       - name: Build all (tests, debug, release)
-        run: >
-          ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
-          --no-daemon --parallel --configuration-cache
+        run: |
+          if [ "${{ inputs.run_live_tests }}" = "true" ]; then
+            ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease \
+              --no-daemon --parallel --configuration-cache
+          else
+            ./gradlew :app:assembleDebug :app:assembleRelease \
+              --no-daemon --parallel --configuration-cache
+            ./gradlew :app:testDebugUnitTest \
+              --tests "net.spin.ao3.util.*" \
+              --tests "net.spin.ao3.ui.*" \
+              --tests "net.spin.ao3.data.Ao3ParserTest" \
+              --tests "net.spin.ao3.data.TranslatorTest" \
+              --tests "net.spin.ao3.data.Ao3AutocompleteTest" \
+              --tests "net.spin.ao3.data.Ao3ThreadAuthorTest" \
+              --tests "net.spin.ao3.data.Ao3CommentsTest" \
+              --tests "net.spin.ao3.data.StoreTest" \
+              --tests "net.spin.ao3.data.CookieJarMergeTest" \
+              --tests "net.spin.ao3.data.SearchFiltersSerializationTest" \
+              --tests "net.spin.ao3.data.Ao3AuthorTest" \
+              --tests "net.spin.ao3.data.Ao3FeedTest" \
+              --tests "net.spin.ao3.data.DiskCacheTest" \
+              --no-daemon --configuration-cache
+          fi
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
