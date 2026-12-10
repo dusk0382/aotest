@@ -96,6 +96,10 @@ class Store(rootFile: File) {
         /** Chapter index -> scroll ratio (0..1) for the whole work. */
         val chapterProgress: Map<Int, Float> = emptyMap(),
         val at: Long,
+        /** URL del capítulo en curso: el lector la usa para abrir el capítulo
+         *  ANTES que la ficha al seguir leyendo desde Inicio/Biblioteca. Null
+         *  en obras clásicas (sin URL por capítulo) o historial antiguo. */
+        val chapterUrl: String? = null,
     )
 
     data class Download(
@@ -166,7 +170,10 @@ class Store(rootFile: File) {
             }
             // The small file never needs to keep (or re-write) the big array.
             root.remove("downloads")
-            persist(immediate = true)
+            // Solo persistir si de verdad cambió algo (había clave legacy que
+            // quitar o se migró): antes se reescribía el library EN CADA
+            // arranque en frío aunque no hubiera nada que migrar.
+            if (legacy != null) persist(immediate = true)
         }
         // Warm up off-main so the first user access to downloads rarely pays
         // the parse; any earlier access self-loads under [lock].
@@ -262,7 +269,11 @@ class Store(rootFile: File) {
     }
 
     fun updateHistory(entry: HistoryEntry) = synchronized(lock) {
-        historyIndex = null
+        // Índice incremental: el lector guarda cada pocos segundos y antes
+        // cada guardado lo invalidaba, obligando a reconstruir el mapa
+        // completo O(H) en el siguiente tick (en main). Ahora se actualiza
+        // la entrada en sitio y el índice sigue siendo válido.
+        val idx = historyIndex ?: buildHistoryIndex()
         val arr = root.optJSONArray("history") ?: JSONArray()
         val filtered = JSONArray()
         for (i in 0 until arr.length()) {
@@ -276,11 +287,13 @@ class Store(rootFile: File) {
             put("chapter", entry.chapterIndex)
             put("scroll", entry.scrollRatio)
             put("at", entry.at)
+            entry.chapterUrl?.let { put("chapterUrl", it) }
             put("progress", JSONObject().apply {
                 entry.chapterProgress.forEach { (k, v) -> put(k.toString(), v.toDouble()) }
             })
         })
         root.put("history", filtered)
+        historyIndex = idx + (entry.id to entry)
         persist()
     }
 
@@ -692,6 +705,7 @@ class Store(rootFile: File) {
             m
         } ?: emptyMap(),
         at = optLong("at"),
+        chapterUrl = optString("chapterUrl", "").ifEmpty { null },
     )
 
     private fun JSONObject.toDownload(): Download = Download(

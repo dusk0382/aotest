@@ -95,6 +95,7 @@ class StoreTest {
             Store.HistoryEntry(
                 id = 1, title = "Obra", author = "Autor", chapterIndex = 0,
                 scrollRatio = 0.5f, chapterProgress = mapOf(0 to 0.5f, 1 to 0.9f), at = 100,
+                chapterUrl = "https://archiveofourown.org/works/1/chapters/42",
             ),
         )
         store.updateHistory(
@@ -102,6 +103,10 @@ class StoreTest {
         )
         val entry = store.historyEntry(1)
         assertEquals(0.5f, entry!!.scrollRatio, 0.001f)
+        // chapterUrl viaja en el historial (atajo de apertura) y el índice
+        // incremental lo refleja sin reconstruir; sin URL ⇒ null (legado).
+        assertEquals("https://archiveofourown.org/works/1/chapters/42", entry.chapterUrl)
+        assertNull(store.historyEntry(2)!!.chapterUrl)
         assertEquals(0.9f, entry.chapterProgress[1]!!, 0.001f)
         // history() is sorted by recency (at desc)
         assertEquals(2L, store.history().first().id)
