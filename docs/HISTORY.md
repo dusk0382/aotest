@@ -1806,9 +1806,18 @@ con cambios pequeños y verificables en vez de un rediseño:
   (`onPrimaryContainer` sobre indicador `primaryContainer`), en vez del
   defecto.
 - Verificación: `:app:testDebugUnitTest` y `:app:assembleDebug` en verde.
-  La instalación en el Redmi 9A quedó pendiente al cerrar (sin dispositivo
-  conectado): el baile de firma/debug↔release sigue la receta de
-  TESTING.md §5. Lección de API: `javap` sobre la clase confirma que existe,
+  Verificado también en el Redmi 9A el mismo día: instalado el artefacto
+  release de CI (`a961f7c`) con `adb install -r` —la firma release de
+  secrets es estable y los datos se conservaron (la build instalada no es
+  debuggable, así que el baile `run-as` de TESTING.md §5 no aplica ahí).
+  En pantalla: track visible al 0 % en héroe y filas de Inicio, héroe
+  tocable en todo su cuerpo (abre el lector), píldora de selección en la
+  barra inferior, forma `largeIncreased` en Biblioteca, y en Buscar el
+  lienzo `surface` con la carga centrada y el esqueleto del mismo paso que
+  `WorkCard`. La animación `animateItem()` queda sin verificar visualmente
+  (exigía borrar una entrada real del historial); el track de Biblioteca
+  tampoco se ve con los datos actuales porque todo el historial está al
+  0 % y `progress` es `null` por debajo del 2 % Lección de API: `javap` sobre la clase confirma que existe,
   pero los nombres de parámetros hay que confirmarlos en la firma —
   `ShortNavigationBarItemDefaults.colors` usa `selectedIndicatorColor`,
   no `indicatorColor` (error de compilación cazado por el test local).
