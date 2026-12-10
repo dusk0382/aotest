@@ -15,8 +15,12 @@ class ScrollStore {
 /** Application-scoped dependencies. */
 class AppContainer(context: Context) {
     val store = Store(context)
+    /** Live connectivity state, used by the offline banner + error messages.
+     *  Declarado antes que [client]: su lambda de offline lo lee en caliente. */
+    val connectivity = ConnectivityMonitor(context)
     val client = Ao3Client(
         cacheDir = File(context.cacheDir, "ao3_http"),
+        isOnline = { connectivity.online.value },
     )
     val scrollStore = ScrollStore()
 
@@ -25,9 +29,6 @@ class AppContainer(context: Context) {
         // bypass that falls back to the system WebView = real Chromium).
         WebViewFetcher.register(context.applicationContext as Application)
     }
-
-    /** Live connectivity state, used by the offline banner + error messages. */
-    val connectivity = ConnectivityMonitor(context)
 
     /** Per-chapter translations, cached forever on disk (each chapter is
      *  translated at most once per language + provider). The config is read

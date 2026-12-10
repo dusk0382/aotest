@@ -3,6 +3,7 @@ package net.spin.ao3.data
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -55,7 +56,12 @@ import java.util.concurrent.TimeUnit
  * with a short TTL, everything else with a long one) so cold starts are fast:
  * pages visited in a previous session load from disk instead of the network.
  */
-class Ao3Client(private val cacheDir: File? = null) {
+class Ao3Client(
+    private val cacheDir: File? = null,
+    /** Sin conexión no quemar reintentos: servir el stale de disco al instante.
+     *  Lambda para que los tests JVM (sin Android) usen el default `true`. */
+    private val isOnline: () -> Boolean = { true },
+) {
 
     /** Hard cap on any single logical request (all retries + backoff included). */
     private companion object {
@@ -109,6 +115,30 @@ class Ao3Client(private val cacheDir: File? = null) {
     private val fastClient = client.newBuilder().readTimeout(8, TimeUnit.SECONDS).build()
 
     private val gate = Mutex()
+
+    /** Refrescos stale-while-revalidate tras pintar lo cacheado. Scope propio:
+     *  el refresco sigue aunque la pantalla que lo disparó desaparezca. */
+    private val refreshScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + Dispatchers.IO,
+    )
+    private val refreshInFlight = mutableSetOf<String>()
+
+    /** Lanza [block] una sola vez por [key] (single-flight de refrescos). */
+    private fun launchRefresh(key: String, block: suspend () -> Unit) {
+        synchronized(refreshInFlight) {
+            if (!refreshInFlight.add(key)) return
+        }
+        refreshScope.launch {
+            try {
+                block()
+            } catch (_: Exception) {
+                // El stale ya está en pantalla; un refresco fallido se reintenta
+                // en la próxima visita caducada.
+            } finally {
+                synchronized(refreshInFlight) { refreshInFlight.remove(key) }
+            }
+        }
+    }
 
     /** Cloudflare explicitly blocked the request (its bot-detection codes). */
     private class CfBlockedException(val code: Int) : IOException("Cloudflare bloquea la petición (HTTP $code)")
@@ -202,15 +232,29 @@ class Ao3Client(private val cacheDir: File? = null) {
         allowStaleOnError: Boolean = false,
     ): String {
         disk?.get(url)?.let { return it }
+        // Sin conexión no merece la pena ni el intento rápido ni el WebView:
+        // el stale al instante (la pantalla se pinta; al reconectar, PTR).
+        if (!isOnline()) disk?.getStale(url)?.let { return it }
         val body = try {
-            gate.withLock { getInternal(url, headers, retries) }
+            gate.withLock {
+                // Re-chequeo DENTRO del gate: un prefetch pudo llenar el disco
+                // mientras esta llamada esperaba. Sin esto, cada carrera
+                // tras el Mutex repetía la petición idéntica entera.
+                disk?.get(url)?.let { return@withLock it }
+                val fetched = getInternal(url, headers, retries)
+                // put dentro del lock: cierra la ventana entre soltar el gate
+                // y escribir, durante la que otro esperante no vería el hit.
+                if (!isAdultGate(fetched)) disk?.put(url, fetched)
+                fetched
+            }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             // Offline or AO3 down: fall back to the stale disk copy instead of
             // failing, so recently read works/chapters stay openable.
             if (allowStaleOnError) disk?.getStale(url)?.let { return it }
             throw e
         }
-        if (!isAdultGate(body)) disk?.put(url, body)
         return body
     }
 
@@ -227,8 +271,11 @@ class Ao3Client(private val cacheDir: File? = null) {
         allowStaleOnError: Boolean = false,
     ): String {
         disk?.get(url)?.let { return it }
+        if (!isOnline()) disk?.getStale(url)?.let { return it }
         val body = try {
             getInternal(url, headers, retries)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             // See [get]: stale disk copy beats a dead screen when offline.
             if (allowStaleOnError) disk?.getStale(url)?.let { return it }
@@ -257,9 +304,10 @@ class Ao3Client(private val cacheDir: File? = null) {
     private suspend fun getInternal(url: String, headers: Map<String, String>, retries: Int): String {
         var lastError: Exception? = null
 
-        // 1) Fast OkHttp attempt (unless Cloudflare already blocked us once).
+        // 1) Fast OkHttp attempt (unless Cloudflare blocked us recently; the
+        //    latch re-probes every ~20 min instead of lasting the whole session).
         var quick: String? = null
-        if (!WebViewFetcher.cloudflareBlocked) {
+        if (!WebViewFetcher.cloudflareBlocked || WebViewFetcher.cloudflareReprobeDue()) {
             quick = try {
                 withContext(Dispatchers.IO) { okhttpGet(url, headers, fastClient) }
             } catch (e: Exception) {
@@ -270,6 +318,7 @@ class Ao3Client(private val cacheDir: File? = null) {
         }
         if (quick != null && !isCfChallenge(quick)) {
             Log.d(TAG, "OkHttp rápido OK (${quick.length} chars): $url")
+            WebViewFetcher.clearCloudflareBlocked()
             return adultOrRefetch(url, headers, quick)
         }
 
@@ -513,12 +562,15 @@ class Ao3Client(private val cacheDir: File? = null) {
     // ---- In-memory result caches (LRU) -------------------------------------
     // Bounded so memory stays small; keyed by the exact request so a back
     // navigation hits the cache instead of AO3.
-    private val workCache = LruCache<Long, WorkDetail>(40)
-    private val searchCache = LruCache<String, SearchResult>(30)
+    // TTL blando en memoria: caducada la entrada, get() devuelve null (se sirve
+    // disco/red o el stale vía SWR), pero getStale() la sigue viendo para pintar
+    // al instante mientras refresca. Capítulos: inmutables en la práctica, sin TTL.
+    private val workCache = LruCache<Long, WorkDetail>(40, ttlMs = 5 * 60 * 1000L)
+    private val searchCache = LruCache<String, SearchResult>(30, ttlMs = 10 * 60 * 1000L)
     private val chapterCache = LruCache<String, ChapterInfo>(120)
-    private val commentsCache = LruCache<Long, List<Ao3Comment>>(30)
-    private val authorCache = LruCache<String, AuthorProfile>(30)
-    private val authorWorksCache = LruCache<String, AuthorWorks>(30)
+    private val commentsCache = LruCache<Long, List<Ao3Comment>>(30, ttlMs = 10 * 60 * 1000L)
+    private val authorCache = LruCache<String, AuthorProfile>(30, ttlMs = 10 * 60 * 1000L)
+    private val authorWorksCache = LruCache<String, AuthorWorks>(30, ttlMs = 10 * 60 * 1000L)
 
     // ---- On-disk HTML cache (survives process death) -----------------------
     private val searchDisk: DiskCache? = cacheDir?.let {
@@ -539,19 +591,45 @@ class Ao3Client(private val cacheDir: File? = null) {
         DiskCache(File(it, "autocomplete"), ttlMs = 7L * 24 * 60 * 60 * 1000, maxFiles = 250)
     }
 
-    /** Simple thread-safe LRU map (insertion order -> evicts oldest). */
-    private class LruCache<K, V>(private val maxSize: Int) {
-        private val map = object : LinkedHashMap<K, V>(maxSize, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>?): Boolean =
+    /** Comentarios: mutables (llegan réplicas, publicas la tuya), así que NADA
+     *  de compartir los 7 días de `contentDisk` con los capítulos. TTL corto
+     *  + invalidación en disco al publicar (ver postComment). */
+    private val commentsDisk: DiskCache? = cacheDir?.let {
+        DiskCache(File(it, "comments"), ttlMs = 10 * 60 * 1000L, maxFiles = 100)
+    }
+
+    /** Simple thread-safe LRU map (insertion order -> evicts oldest) con TTL
+     *  blando opcional: [get] devuelve null si caducó; [getStale] lo devuelve
+     *  igualmente (para stale-while-revalidate). Visible para tests. */
+    internal class LruCache<K, V>(
+        private val maxSize: Int,
+        private val ttlMs: Long = Long.MAX_VALUE,
+    ) {
+        private data class Timed<V>(val value: V, val at: Long)
+
+        private val map = object : LinkedHashMap<K, Timed<V>>(maxSize, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, Timed<V>>?): Boolean =
                 size > maxSize
         }
 
-        @Synchronized fun get(key: K): V? = map[key]
+        @Synchronized fun get(key: K): V? =
+            map[key]?.takeIf { System.currentTimeMillis() - it.at <= ttlMs }?.value
+
+        /** Valor aunque haya caducado (o null si no está). No lo da por fresco. */
+        @Synchronized fun getStale(key: K): V? = map[key]?.value
+
         @Synchronized fun put(key: K, value: V) {
-            map[key] = value
+            map[key] = Timed(value, System.currentTimeMillis())
         }
         @Synchronized fun invalidate(key: K) {
             map.remove(key)
+        }
+        @Synchronized fun invalidatePrefix(prefix: String) {
+            val it = map.keys.iterator()
+            while (it.hasNext()) {
+                val k = it.next()
+                if (k is String && k.startsWith(prefix)) it.remove()
+            }
         }
         @Synchronized fun invalidateAll() = map.clear()
     }
@@ -566,27 +644,51 @@ class Ao3Client(private val cacheDir: File? = null) {
      *    tag_id is present (the tag page's hidden #tag_id field), and ignores
      *    free-text query.
      */
-    suspend fun search(filters: SearchFilters, page: Int = 1, sort: SortOption = SortOption.BEST_MATCH): SearchResult {
+    suspend fun search(
+        filters: SearchFilters,
+        page: Int = 1,
+        sort: SortOption = SortOption.BEST_MATCH,
+        /** Pull-to-refresh / reenvío explícito: sin esto, resubmit siempre
+         *  devolvía el hit de caché y "actualizar" no actualizaba nada. */
+        forceRefresh: Boolean = false,
+    ): SearchResult {
         val cacheKey = "${filters.serialize()}|$page|${sort.name}"
-        searchCache.get(cacheKey)?.let { return it }
-        val result = searchFresh(filters, page, sort)
+        if (forceRefresh) searchCache.invalidate(cacheKey)
+        else searchCache.get(cacheKey)?.let { return it }
+        val result = searchFresh(filters, page, sort, forceRefresh)
         searchCache.put(cacheKey, result)
         return result
     }
 
     /** Returns the raw works-listing HTML for a search (shared by results + facets). */
-    private suspend fun fetchSearchPage(filters: SearchFilters, page: Int, sort: SortOption): String {
+    private suspend fun fetchSearchPage(
+        filters: SearchFilters,
+        page: Int,
+        sort: SortOption,
+        forceRefresh: Boolean = false,
+    ): String {
+        val disk = if (forceRefresh) null else searchDisk
         val tag = filters.tag ?: filters.query.takeIf { filters.hasFilters && it.isNotBlank() }
-        if (tag != null && tag.isNotBlank()) {
+        val url = if (tag != null && tag.isNotBlank()) {
             val canonical = resolveCanonicalTag(tag)
-            if (canonical != null) return get(buildTagFilterUrl(canonical, filters, page, sort), disk = searchDisk)
-            return get(buildSearchUrl(filters, page, sort), disk = searchDisk)
+            if (canonical != null) buildTagFilterUrl(canonical, filters, page, sort)
+            else buildSearchUrl(filters, page, sort)
+        } else {
+            buildSearchUrl(filters, page, sort)
         }
-        return get(buildSearchUrl(filters, page, sort), disk = searchDisk)
+        val html = get(url, disk = disk, allowStaleOnError = !forceRefresh)
+        // Al forzar, repoblar el disco con lo fresco (get(disk=null) no escribe).
+        if (forceRefresh && !isAdultGate(html)) searchDisk?.put(url, html)
+        return html
     }
 
-    private suspend fun searchFresh(filters: SearchFilters, page: Int, sort: SortOption): SearchResult {
-        val html = fetchSearchPage(filters, page, sort)
+    private suspend fun searchFresh(
+        filters: SearchFilters,
+        page: Int,
+        sort: SortOption,
+        forceRefresh: Boolean = false,
+    ): SearchResult {
+        val html = fetchSearchPage(filters, page, sort, forceRefresh)
         Log.d(TAG, "searchFresh: HTML ${html.length} chars (page $page)")
         // The listing is parsed ONCE (blurbs + facets + total) and always off
         // the main thread: JSoup parsing of a full results page is the heaviest
@@ -776,7 +878,24 @@ class Ao3Client(private val cacheDir: File? = null) {
 
     suspend fun getWork(id: Long): WorkDetail {
         workCache.get(id)?.let { return it }
-        val html = get("https://archiveofourown.org/works/$id", disk = workDisk, allowStaleOnError = true)
+        // Stale-while-revalidate: caducado (memoria o disco) se pinta al
+        // instante y se refresca por el gate en background. Solo ficha/autor:
+        // en búsqueda el refresco ocuparía el gate ante el siguiente tap.
+        workCache.getStale(id)?.let { stale ->
+            launchRefresh("work$id") { runCatching { refreshWork(id) } }
+            return stale
+        }
+        val url = "https://archiveofourown.org/works/$id"
+        workDisk?.getStale(url)?.let { html ->
+            val parsed = runCatching {
+                withContext(Dispatchers.IO) { Ao3Parser.parseWorkDetail(html, id) }
+            }.getOrNull()
+            if (parsed != null) {
+                launchRefresh("work$id") { runCatching { refreshWork(id) } }
+                return parsed
+            }
+        }
+        val html = get(url, disk = workDisk, allowStaleOnError = true)
         val detail = withContext(Dispatchers.IO) { Ao3Parser.parseWorkDetail(html, id) }
             ?: throw IOException("No se pudo interpretar la obra $id")
         workCache.put(id, detail)
@@ -792,6 +911,9 @@ class Ao3Client(private val cacheDir: File? = null) {
      */
     suspend fun refreshWork(id: Long): WorkDetail {
         workCache.invalidate(id)
+        // La estructura puede haber cambiado (capítulo insertado): las
+        // entradas en memoria de esta obra ya no son de confianza.
+        chapterCache.invalidatePrefix("$id#")
         val url = "https://archiveofourown.org/works/$id"
         val html = get(url, disk = null, allowStaleOnError = true)
         val detail = withContext(Dispatchers.IO) { Ao3Parser.parseWorkDetail(html, id) }
@@ -860,10 +982,28 @@ class Ao3Client(private val cacheDir: File? = null) {
     suspend fun getAuthorProfile(username: String): AuthorProfile {
         authorCache.get(username)?.let { return it }
         val url = authorPageUrl(username, "profile")
+        // SWR como en getWork: caducado se pinta y refresca en background.
+        authorCache.getStale(username)?.let { stale ->
+            launchRefresh("author$username") { runCatching { fetchAuthorProfile(username, url) } }
+            return stale
+        }
+        contentDisk?.getStale(url)?.let { html ->
+            val parsed = runCatching {
+                withContext(Dispatchers.IO) { Ao3Parser.parseAuthorProfile(html, username) }
+            }.getOrNull()
+            if (parsed != null) {
+                launchRefresh("author$username") { runCatching { fetchAuthorProfile(username, url) } }
+                return parsed
+            }
+        }
+        return fetchAuthorProfile(username, url)
+    }
+
+    private suspend fun fetchAuthorProfile(username: String, url: String): AuthorProfile {
         // Runs outside the gate: profile + works may be in flight at the same
         // time (like a browser opening both tabs), so the user waits for the
         // slower of the two, not the sum.
-        val html = getConcurrent(url, retries = 4)
+        val html = getConcurrent(url, retries = 4, allowStaleOnError = true)
         val profile = runCatching {
             withContext(Dispatchers.IO) { Ao3Parser.parseAuthorProfile(html, username) }
         }.getOrNull() ?: AuthorProfile(username = username, displayName = username)
@@ -883,7 +1023,25 @@ class Ao3Client(private val cacheDir: File? = null) {
         authorWorksCache.get(cacheKey)?.let { return it }
         val base = authorPageUrl(username, "works")
         val url = if (page > 1) "$base?page=$page" else base
-        val html = getConcurrent(url, retries = 4)
+        authorWorksCache.getStale(cacheKey)?.let { stale ->
+            launchRefresh("authorWorks$cacheKey") { runCatching { fetchAuthorWorks(username, page, cacheKey, url) } }
+            return stale
+        }
+        contentDisk?.getStale(url)?.let { html ->
+            val (count, works) = withContext(Dispatchers.IO) { Ao3Parser.parseAuthorWorks(html) }
+            launchRefresh("authorWorks$cacheKey") { runCatching { fetchAuthorWorks(username, page, cacheKey, url) } }
+            return AuthorWorks(count = count, works = works)
+        }
+        return fetchAuthorWorks(username, page, cacheKey, url)
+    }
+
+    private suspend fun fetchAuthorWorks(
+        username: String,
+        page: Int,
+        cacheKey: String,
+        url: String,
+    ): AuthorWorks {
+        val html = getConcurrent(url, retries = 4, allowStaleOnError = true)
         val (count, works) = withContext(Dispatchers.IO) { Ao3Parser.parseAuthorWorks(html) }
         val result = AuthorWorks(count = count, works = works)
         android.util.Log.i("AO3Lector", "AuthorWorks username=$username page=$page count=$count parsed=${works.size}")
@@ -894,7 +1052,10 @@ class Ao3Client(private val cacheDir: File? = null) {
     /** Fetches a chapter's content; falls back to the work page when no chapter URL is known. */
     suspend fun getChapter(workId: Long, chapter: ChapterInfo): ChapterInfo {
         val url = chapter.url ?: "https://archiveofourown.org/works/$workId"
-        val cacheKey = "$workId#${chapter.index}"
+        // Clave por identidad del capítulo, no por índice: si el autor inserta
+        // un capítulo a mitad de obra, los índices se desplazan y la clave por
+        // índice servía el contenido del capítulo equivocado en sesión.
+        val cacheKey = "$workId#${chapter.chapterId ?: chapter.url ?: chapter.index}"
         chapterCache.get(cacheKey)?.let { return it }
         val html = get(url, allowStaleOnError = true)
         val (content, title) = withContext(Dispatchers.IO) { Ao3Parser.parseChapter(html) }
@@ -912,7 +1073,12 @@ class Ao3Client(private val cacheDir: File? = null) {
     suspend fun getComments(chapterId: Long): List<Ao3Comment> {
         commentsCache.get(chapterId)?.let { return it }
         val url = "https://archiveofourown.org/comments/show_comments?chapter_id=$chapterId"
-        val js = get(url, mapOf("X-Requested-With" to "XMLHttpRequest", "Accept" to "text/javascript, */*"))
+        val js = get(
+            url,
+            mapOf("X-Requested-With" to "XMLHttpRequest", "Accept" to "text/javascript, */*"),
+            disk = commentsDisk,
+            allowStaleOnError = true,
+        )
         val comments = withContext(Dispatchers.IO) { Ao3Parser.parseComments(js) }
         android.util.Log.i(
             "AO3Lector",
@@ -960,10 +1126,17 @@ class Ao3Client(private val cacheDir: File? = null) {
         fields["commit"] = "Comment"
 
         val body = post("https://archiveofourown.org$action", fields)
-        // A new comment invalidates the cached thread for that chapter.
+        // A new comment invalidates the cached thread for that chapter —
+        // memory AND disk: sin borrar el disco, el reload de la ficha servía
+        // el hilo anterior durante todo el TTL y tu comentario no aparecía.
         val error = RE_COMMENT_ERROR
             .find(body)
-        if (error == null && chapterId != null) commentsCache.invalidate(chapterId)
+        if (error == null && chapterId != null) {
+            commentsCache.invalidate(chapterId)
+            commentsDisk?.invalidate(
+                "https://archiveofourown.org/comments/show_comments?chapter_id=$chapterId",
+            )
+        }
         return error?.let {
             RE_ERROR_DIV
                 .find(body)?.groupValues?.get(1)?.let { m -> JsoupText(m) }

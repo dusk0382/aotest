@@ -75,24 +75,32 @@ class Translator(
         }
     }
 
+    // Lazy a propósito: son 3 de los 5 clientes OkHttp del arranque y solo se
+    // usan al traducir; construirlos en el constructor era coste en frío gratis.
     /** Browser-like client for the clients5 endpoint (no cookies needed there). */
-    private val googleClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .build()
+    private val googleClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .build()
+    }
 
     /** Fallback gtx client WITH a cookie jar (NID from the warm-up visit). */
-    private val gtxClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .cookieJar(googleCookies)
-        .build()
+    private val gtxClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .cookieJar(googleCookies)
+            .build()
+    }
 
     /** LLMs are slow; give the AI backend a generous read timeout. */
-    private val aiClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(180, TimeUnit.SECONDS)
-        .build()
+    private val aiClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(180, TimeUnit.SECONDS)
+            .build()
+    }
 
     /** Comfortably under the request ceilings; smaller batches look less bot-like. */
     private val chunkChars = 4_500
@@ -119,9 +127,18 @@ class Translator(
                 "Traducción con IA sin configurar: añade Base URL, API key y modelo en Ajustes → Traducción.",
             )
         }
-        val cacheKey = "$key#${cacheTag(cfg)}"
+        val cacheTag = cacheTag(cfg)
+        val cacheKey = "$key#$cacheTag"
         cache.get(cacheKey)?.let { return it }
-        val blocks = extractBlocks(html)
+        // extractBlocks es Jsoup: en el dispatcher del caller (Main) congelaba
+        // el inicio de la traducción de capítulos largos.
+        val blocks = withContext(kotlinx.coroutines.Dispatchers.Default) { extractBlocks(html) }
+        // La clave incluye un hash del texto FUENTE: si AO3 edita el capítulo,
+        // la traducción vieja no se sirve para siempre (antes: TTL infinito
+        // sin vía de invalidación).
+        val sourceHash = hash16(blocks.joinToString("\n\n"))
+        val versionedKey = "$cacheKey|src$sourceHash"
+        cache.get(versionedKey)?.let { return it }
         if (blocks.isEmpty()) {
             onProgress(1, 1)
             return html
@@ -144,10 +161,13 @@ class Translator(
         val translated = mutableListOf<String>()
         batches.forEachIndexed { i, batch ->
             val joined = batch.joinToString("\n\n")
-            val out = when (cfg.provider) {
+            // Caché POR LOTE: si el lote 5 cae por throttle, reanudar no
+            // re-traduce los lotes 1-4 (antes se descartaba todo el capítulo).
+            val batchKey = "batch:${hash16(joined)}:$lang#$cacheTag"
+            val out = cache.get(batchKey) ?: when (cfg.provider) {
                 Config.Provider.GOOGLE -> translateGoogleChunk(joined, lang)
                 Config.Provider.AI -> translateAiChunk(joined, lang, cfg)
-            }
+            }.also { cache.put(batchKey, it) }
             // Backends usually preserve the blank line between paragraphs; when
             // the split matches the batch size, map 1:1, else keep it as one.
             val parts = out.split("\n\n").map { it.trim() }.filter { it.isNotEmpty() }
@@ -157,9 +177,16 @@ class Translator(
             if (i < batches.lastIndex) delay(paceMs + Random.nextLong(0, 600))
         }
         val result = rebuildHtml(translated)
-        if (result.isNotBlank()) cache.put(cacheKey, result)
+        if (result.isNotBlank()) cache.put(versionedKey, result)
         return result
     }
+
+    /** SHA-256 truncado a 16 hex: clave corta y estable para lotes/fuentes. */
+    private fun hash16(text: String): String =
+        java.security.MessageDigest.getInstance("SHA-256")
+            .digest(text.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+            .take(16)
 
     // ---- Google (clients5 dict-chrome-ex primero, gtx con cookies de respaldo)
 

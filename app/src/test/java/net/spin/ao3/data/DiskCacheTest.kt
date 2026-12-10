@@ -88,6 +88,31 @@ class DiskCacheTest {
     }
 
     @Test
+    fun `invalidate removes fresh and stale copies`() {
+        runBlocking {
+            val dir = tempDir()
+            val cache = DiskCache(dir, ttlMs = 60_000)
+            cache.put("https://a.example/x", "body")
+            cache.invalidate("https://a.example/x")
+            // Sin esto, publicar un comentario servía el hilo anterior desde
+            // disco durante todo el TTL (el comentario nuevo no aparecía).
+            assertNull(cache.get("https://a.example/x"))
+            assertNull(cache.getStale("https://a.example/x"))
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `in-memory LRU expires lazily but keeps the stale copy for SWR`() {
+        val cache = Ao3Client.LruCache<String, String>(4, ttlMs = 30)
+        cache.put("k", "v")
+        assertEquals("v", cache.get("k"))
+        Thread.sleep(45)
+        assertNull(cache.get("k"))
+        assertEquals("v", cache.getStale("k"))
+    }
+
+    @Test
     fun `author works page url appends page param only for later pages`() {
         val client = Ao3Client()
         val page1 = client.authorPageUrl("Sable_Scribe", "works")

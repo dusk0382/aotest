@@ -40,6 +40,17 @@ object AvatarImages {
 
     private val cache = LruCache<String, ImageBitmap>(64)
 
+    private const val AVATAR_TTL_MS = 30L * 24 * 60 * 60 * 1000
+    private const val MAX_AVATAR_FILES = 300
+
+    private fun evictOldest(dir: File) {
+        val files = dir.listFiles()?.filter { it.name.endsWith(".img") } ?: return
+        if (files.size <= MAX_AVATAR_FILES) return
+        files.sortedBy { it.lastModified() }
+            .take(files.size - MAX_AVATAR_FILES)
+            .forEach { runCatching { it.delete() } }
+    }
+
     /** Sets up the disk cache directory (idempotent; call from Ao3App.onCreate). */
     fun init(context: Context) {
         if (cacheDir == null) {
@@ -52,7 +63,10 @@ object AvatarImages {
         val dir = cacheDir
         val bmp = if (dir != null) {
             val f = diskFile(dir, url)
-            if (f.exists()) {
+            // TTL en disco: antes el avatar cacheado vivía para siempre y la
+            // carpeta crecía sin tope. 30 días y máximo 300 ficheros.
+            val fresh = f.exists() && System.currentTimeMillis() - f.lastModified() <= AVATAR_TTL_MS
+            if (fresh) {
                 // Disk hit: decode the cached bytes (downscaled).
                 runCatching { decodeDownscaled(f.absolutePath)?.asImageBitmap() }.getOrNull()
             } else {
@@ -61,6 +75,7 @@ object AvatarImages {
                     runCatching {
                         f.parentFile?.mkdirs()
                         f.writeBytes(bytes)
+                        evictOldest(dir)
                     }
                     decodeDownscaled(bytes)?.asImageBitmap()
                 }

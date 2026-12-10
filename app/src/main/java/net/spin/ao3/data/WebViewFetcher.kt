@@ -68,11 +68,31 @@ object WebViewFetcher {
     private const val CHALLENGE_GRACE_MS = 25_000L
 
     /** Set once a Cloudflare challenge is seen; Ao3Client then goes straight
-     *  to the WebView (skipping the doomed OkHttp attempt) for the rest of
-     *  the session — like CO3's 24h CF mode, but in memory. */
+     *  to the WebView (skipping the doomed OkHttp attempt) — like CO3's 24h
+     *  CF mode, but in memory. No es permanente: pasados [CF_REPROBE_MS] se
+     *  reintenta el camino rápido una vez (si falla, vuelve el WebView y el
+     *  latch se rearma); un éxito rápido lo limpia del todo. Sin esto, un
+     *  solo challenge condenaba toda la sesión a WebViews de hasta 120s. */
     @Volatile
     var cloudflareBlocked: Boolean = false
-        private set
+        private set(value) {
+            field = value
+            if (value) cloudflareBlockedAt = System.currentTimeMillis()
+        }
+
+    @Volatile
+    private var cloudflareBlockedAt: Long = 0L
+
+    private const val CF_REPROBE_MS = 20 * 60 * 1000L
+
+    /** Toca reintentar el fast path tras la ventana de reprobe. */
+    fun cloudflareReprobeDue(): Boolean =
+        cloudflareBlocked && System.currentTimeMillis() - cloudflareBlockedAt > CF_REPROBE_MS
+
+    /** El fast path volvió a pasar: CF ya confía en este cliente. */
+    fun clearCloudflareBlocked() {
+        cloudflareBlocked = false
+    }
 
     /** Cookie header del dominio tal como lo ve el WebView del sistema, capturado
      *  tras cada carga exitosa. CRÍTICO para pasar Cloudflare: cuando el WebView

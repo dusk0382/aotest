@@ -25,11 +25,28 @@ class DiskCache(
     suspend fun get(key: String): String? = withContext(Dispatchers.IO) {
         val f = file(key)
         if (!f.exists()) return@withContext null
-        if (System.currentTimeMillis() - f.lastModified() > ttlMs) return@withContext null
+        // TTL deslizante: un hit refresca el mtime, así que la expiración mide
+        // tiempo sin uso y la evicción por antigüedad sigue el orden de acceso
+        // real (un capítulo caliente deja de pudrirse pese a ser viejo).
+        val now = System.currentTimeMillis()
+        if (now - f.lastModified() > ttlMs) return@withContext null
+        f.setLastModified(now)
         try {
             f.readText()
         } catch (_: Exception) {
             null
+        }
+    }
+
+    /** Borra la entrada (p. ej. el hilo de comentarios recién publicado: sin
+     *  esto el disco servía la versión anterior durante todo el TTL). */
+    suspend fun invalidate(key: String): Unit = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            try {
+                file(key).delete()
+            } catch (_: Exception) {
+                // Caché best-effort: un fallo de borrado degrada a esperar el TTL.
+            }
         }
     }
 
