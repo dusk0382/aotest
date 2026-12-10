@@ -1,5 +1,7 @@
 package net.spin.ao3.data.model
 
+import androidx.compose.runtime.Immutable
+
 /** Sort options for AO3 work searches. [column] = AO3 work_search[sort_column] value. */
 enum class SortOption(val label: String, val column: String?) {
     BEST_MATCH("Mejor resultado", null),
@@ -85,6 +87,7 @@ val LANGUAGE_OPTIONS = listOf(
  * All the AO3 "Search and Filter" options. Mirrors the sidebar that AO3's
  * own UI submits to /works (GET, with a canonical tag_id).
  */
+@Immutable
 data class SearchFilters(
     val query: String = "",
     /** Browse a fandom/tag by name (sent as work_search[fandoms]). */
@@ -257,6 +260,7 @@ data class FilterFacets(
 )
 
 /** A work as shown in a search result (blurb). */
+@Immutable
 data class WorkSummary(
     val id: Long,
     val title: String,
@@ -289,6 +293,7 @@ data class WorkSummary(
  * A single chapter; [content] holds sanitized HTML when available (inline or
  * downloaded) and [chapterId] is AO3's numeric chapter id (used for comments).
  */
+@Immutable
 data class ChapterInfo(
     val index: Int,
     val title: String,

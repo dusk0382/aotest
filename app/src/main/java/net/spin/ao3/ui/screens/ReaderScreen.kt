@@ -12,6 +12,11 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -905,8 +910,14 @@ fun ReaderScreen(
         }
         }
 
+        val chromeMotion = MaterialTheme.motionScheme
+
         // Loading overlay (chapter fetch OR off-main pagination)
-        if (loading || paginating) {
+        AnimatedVisibility(
+            visible = loading || paginating,
+            enter = fadeIn(chromeMotion.defaultEffectsSpec()),
+            exit = fadeOut(chromeMotion.defaultEffectsSpec()),
+        ) {
             Surface(
                 color = readerBgColor(theme),
                 modifier = Modifier.fillMaxSize(),
@@ -922,7 +933,11 @@ fun ReaderScreen(
         }
 
         // Error state
-        if (error != null && content == null) {
+        AnimatedVisibility(
+            visible = error != null && content == null,
+            enter = fadeIn(chromeMotion.defaultEffectsSpec()),
+            exit = fadeOut(chromeMotion.defaultEffectsSpec()),
+        ) {
             Surface(
                 color = readerBgColor(theme),
                 modifier = Modifier.fillMaxSize(),
@@ -951,7 +966,11 @@ fun ReaderScreen(
         }
 
         // Translation progress overlay / error
-        if (translating) {
+        AnimatedVisibility(
+            visible = translating,
+            enter = fadeIn(chromeMotion.defaultEffectsSpec()),
+            exit = fadeOut(chromeMotion.defaultEffectsSpec()),
+        ) {
             Surface(
                 color = readerBgColor(theme),
                 modifier = Modifier.fillMaxSize(),
@@ -996,14 +1015,18 @@ fun ReaderScreen(
                     }
                 }
             }
-        } else if (translateError != null) {
+        }
+        AnimatedVisibility(
+            visible = !translating && translateError != null,
+            enter = fadeIn(chromeMotion.defaultEffectsSpec()),
+            exit = fadeOut(chromeMotion.defaultEffectsSpec()),
+            modifier = Modifier.align(Alignment.Center),
+        ) {
             Surface(
                 color = readerBgColor(theme),
                 shape = MaterialTheme.shapes.medium,
                 onClick = { translateError = null },
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .padding(24.dp),
+                modifier = Modifier.padding(24.dp),
             ) {
                 Column(
                     modifier = Modifier.padding(20.dp),
@@ -1025,12 +1048,20 @@ fun ReaderScreen(
         }
 
         // Top chrome: title bar + (optional) search bar. Hidden with a tap on the text.
-        if (chromeVisible) {
+        // Animado con fade+deslizamiento corto: sigue siendo overlay puro
+        // (sin relayout del capítulo), pero ya no aparece a corte seco.
+        AnimatedVisibility(
+            visible = chromeVisible,
+            enter = fadeIn(chromeMotion.defaultEffectsSpec()) +
+                slideInVertically(chromeMotion.defaultSpatialSpec()) { -it },
+            exit = fadeOut(chromeMotion.defaultEffectsSpec()) +
+                slideOutVertically(chromeMotion.defaultSpatialSpec()) { -it },
+            modifier = Modifier.align(Alignment.TopCenter),
+        ) {
             Surface(
                 color = readerBgColor(theme),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .align(Alignment.TopCenter)
                     .windowInsetsPadding(WindowInsets.statusBars),
             ) {
                 Column {
@@ -1340,12 +1371,18 @@ fun ReaderScreen(
         }
 
         // Bottom bar (chapter indicator + navigation + reading progress)
-        if (chromeVisible) {
+        AnimatedVisibility(
+            visible = chromeVisible,
+            enter = fadeIn(chromeMotion.defaultEffectsSpec()) +
+                slideInVertically(chromeMotion.defaultSpatialSpec()) { it },
+            exit = fadeOut(chromeMotion.defaultEffectsSpec()) +
+                slideOutVertically(chromeMotion.defaultSpatialSpec()) { it },
+            modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
             Surface(
                 color = readerBgColor(theme),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .align(Alignment.BottomCenter)
                     .windowInsetsPadding(WindowInsets.navigationBars)
             ) {
                 Column {

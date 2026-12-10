@@ -2,6 +2,7 @@ package net.spin.ao3.data
 
 import android.content.Context
 import androidx.annotation.StringRes
+import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.CoroutineScope
 import net.spin.ao3.R
 import kotlinx.coroutines.Dispatchers
@@ -76,6 +77,7 @@ class Store(rootFile: File) {
         var ttsRate: Float = 1.0f
     }
 
+    @Immutable
     data class SavedWork(
         val id: Long,
         val title: String,
@@ -87,6 +89,7 @@ class Store(rootFile: File) {
         val savedAt: Long,
     )
 
+    @Immutable
     data class HistoryEntry(
         val id: Long,
         val title: String,
@@ -102,6 +105,7 @@ class Store(rootFile: File) {
         val chapterUrl: String? = null,
     )
 
+    @Immutable
     data class Download(
         val id: Long,
         val title: String,

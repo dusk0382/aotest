@@ -1,6 +1,9 @@
 package net.spin.ao3.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -58,8 +61,10 @@ class NavController(initial: List<Route> = listOf(Route.Home)) {
     val current: Route get() = _stack.last()
     val canGoBack: Boolean get() = _stack.size > 1
 
-    /** +1 for a push, -1 for a pop; drives the enter/exit slide direction. */
-    var lastDirection: Int = 1
+    /** +1 for a push, -1 for a pop; drives the enter/exit slide direction.
+     *  Estado Compose: tras restaurar el proceso, un Int plano volvía a +1 y el
+     *  primer «atrás» deslizaba en dirección forward. */
+    var lastDirection by mutableIntStateOf(1)
         private set
 
     fun push(route: Route) {

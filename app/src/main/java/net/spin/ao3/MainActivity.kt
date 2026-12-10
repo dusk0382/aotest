@@ -35,7 +35,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -113,10 +114,24 @@ private fun AppRoot() {
     var settingsSubOpen by rememberSaveable { mutableStateOf(false) }
     var themeMode by remember { mutableStateOf(AppThemeMode.from(store.prefs.appThemeMode)) }
     var dynamicColor by remember { mutableStateOf(store.prefs.dynamicColor) }
-    // Recrear la actividad es el único remedio fiable al cambiar de tema.
-    val activity = LocalContext.current as? Activity
-    fun reloadTheme() {
-        activity?.recreate()
+    val activity = LocalContext.current as? ComponentActivity
+    // Sin recreate(): la paleta reacciona sola al cambiar el estado y las
+    // system bars se actualizan en un LaunchedEffect acotado al modo oscuro
+    // efectivo. Antes: flash blanco + pérdida de todo estado no-saveable en
+    // cada cambio Claro/Oscuro. Verificar en dispositivo los iconos de barra
+    // al forzar Claro sobre sistema oscuro y viceversa.
+    val effectiveDark = when (themeMode) {
+        AppThemeMode.DARK -> true
+        AppThemeMode.LIGHT -> false
+        AppThemeMode.SYSTEM -> isSystemInDarkTheme()
+    }
+    LaunchedEffect(effectiveDark) {
+        val style = if (effectiveDark) {
+            SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+        } else {
+            SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+        }
+        activity?.enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
     }
 
     val nav = rememberNavController()
@@ -131,8 +146,6 @@ private fun AppRoot() {
         if (nav.canGoBack) nav.pop() else tab = AppTab.HOME
     }
 
-    // `key` fuerza a recrear TODO el árbol temático cuando cambia el tema.
-    key(themeMode, dynamicColor) {
     Ao3Theme(mode = themeMode, dynamicColor = dynamicColor) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val useRail = showTabs && maxWidth >= 600.dp && maxHeight >= 480.dp
@@ -184,7 +197,7 @@ private fun AppRoot() {
                                     (fadeIn(motion.defaultEffectsSpec()) +
                                         scaleIn(
                                             animationSpec = motion.defaultSpatialSpec(),
-                                            initialScale = 0.92f,
+                                            initialScale = 0.96f,
                                         )) togetherWith
                                         fadeOut(snap())
                                 } else {
@@ -225,14 +238,8 @@ private fun AppRoot() {
                                     )
                                     AppTab.SETTINGS -> SettingsScreen(
                                         container = container,
-                                        onThemeModeChanged = { mode ->
-                                            themeMode = mode
-                                            reloadTheme()
-                                        },
-                                        onDynamicColorChanged = { dc ->
-                                            dynamicColor = dc
-                                            reloadTheme()
-                                        },
+                                        onThemeModeChanged = { mode -> themeMode = mode },
+                                        onDynamicColorChanged = { dc -> dynamicColor = dc },
                                         onSubpageChange = { settingsSubOpen = it },
                                     )
                                 }
@@ -282,7 +289,6 @@ private fun AppRoot() {
             }
         }
     }
-    } // key(themeMode, dynamicColor)
 }
 
 private sealed interface NavTarget {
