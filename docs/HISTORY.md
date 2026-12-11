@@ -1843,3 +1843,14 @@ la caja de tinta del render, no a ojo).
   siendo el encabezado).
 - La A llega como texto en el SVG maestro y se embarca como trayecto
   (object-to-path de Inkscape): en la app no se dibuja fuente alguna.
+
+## Ronda 2026-12-10 (noche) — héroe de Inicio: ráfaga sin estirar y sin «Cap» duplicado
+
+- La ráfaga Sunny del % abrazaba al texto (padding 24×20dp): con 2-3 cifras
+  la caja salía ~1,35× más ancha que alta y la forma se estiraba en
+  horizontal (con 1 cifra, menos). Ahora tamaño mínimo casi cuadrado
+  (92×84dp) y padding 18×22dp, con la cifra centrada: proporción ~1,1× para
+  1, 2 y 100 %. A fuente al 200% la caja vuelve a estirarse (aceptado).
+- El héroe ya no repite «Cap. N» junto al autor: lo dice el botón
+  «Continuar capítulo N». Las filas de «Continuar leyendo» sí lo conservan
+  (no tienen botón).

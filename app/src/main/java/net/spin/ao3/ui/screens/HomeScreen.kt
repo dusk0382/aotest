@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -341,14 +342,19 @@ private fun ContinueReadingHero(
                 Column(Modifier.weight(1f)) {
                     // Ráfaga Expressive: el porcentaje vive dentro de una forma
                     // de la librería MaterialShapes (tinta sólida + cifra clara).
-                    // La forma abraza al texto (padding, no tamaño fijo): con
-                    // fuente al 200% la ráfaga crece con él en vez de recortarlo.
+                    // Tamaño mínimo casi cuadrado (92×84dp) y padding vertical
+                    // mayor que el horizontal: sin él, la caja abraza al texto y
+                    // la ráfaga se estira en horizontal con 2-3 cifras (1,35×).
+                    // shortcut: con fuente al 200% la caja vuelve a estirarse;
+                    // a escala normal la proporción se mantiene con 1-3 cifras.
                     Box(contentAlignment = Alignment.Center) {
                         Box(
                             Modifier
                                 .clip(MaterialShapes.Sunny.toShape())
                                 .background(MaterialTheme.colorScheme.primary)
-                                .padding(horizontal = 24.dp, vertical = 20.dp),
+                                .defaultMinSize(minWidth = 92.dp, minHeight = 84.dp)
+                                .padding(horizontal = 18.dp, vertical = 22.dp),
+                            contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 "${(progress * 100).toInt()}%",
@@ -372,8 +378,9 @@ private fun ContinueReadingHero(
                 }
             }
             Spacer(Modifier.height(8.dp))
+            // Sin «Cap. N»: el botón de abajo ya lo dice.
             Text(
-                listOfNotNull(entry.author, stringResource(R.string.home_chapter_cap, entry.chapterIndex + 1)).joinToString(" · "),
+                entry.author.orEmpty(),
                 style = MaterialTheme.typography.bodyMedium,
             )
             Spacer(Modifier.height(16.dp))
