@@ -240,9 +240,15 @@ internal fun packPagesToViewport(
         // of leaving half a page blank when the next long paragraph didn't fit.
         val rows = lines.flatMap { blockToRows(it, measurer, style, widthPx) }
         if (rows.isEmpty()) return emptyList()
+        // Fragmentos de fila precomputados UNA vez: la contribución estilizada
+        // de una fila no depende de su posición en la página (los joins sí, y
+        // van aparte en [pageAnnotated]). Antes cada fits() re-aplicaba los
+        // estilos segmento a segmento (~7 veces por página en la búsqueda
+        // binaria); el string resultante es byte a byte el mismo.
+        val frags = rows.map { linesToAnnotated(listOf(it), fontSize, Color.Black, Color.Black, Color.Black) }
         fun fits(from: Int, to: Int): Boolean {
             // to exclusive; measures EXACTLY the string the page will render.
-            val ann = linesToAnnotated(rows.subList(from, to), fontSize, Color.Black, Color.Black, Color.Black)
+            val ann = pageAnnotated(rows, frags, from, to)
             return measurer.measure(
                 ann,
                 style = style,
@@ -272,6 +278,22 @@ internal fun packPagesToViewport(
         }
         return pages
     }
+}
+
+/**
+ * Concatenates prebuilt [frags] for rows[from..to) with the same joins
+ * [linesToAnnotated] applies (blank line before a block-start row, single
+ * newline before a continuation), minus the prefix before the first row.
+ * Must stay byte-identical to `linesToAnnotated(rows.subList(from, to), ...)`
+ * with no highlights/TTS word — the pack measures this exact string.
+ */
+internal fun pageAnnotated(rows: List<Line>, frags: List<AnnotatedString>, from: Int, to: Int): AnnotatedString {
+    val builder = AnnotatedString.Builder()
+    for (i in from until to) {
+        if (i > from) builder.append(if (rows[i].paragraphStart) "\n\n" else "\n")
+        builder.append(frags[i])
+    }
+    return builder.toAnnotatedString()
 }
 
 /** Converts paginated [Line]s into a styled AnnotatedString using the reader palette. */

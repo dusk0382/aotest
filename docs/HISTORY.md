@@ -1854,3 +1854,26 @@ la caja de tinta del render, no a ojo).
 - El héroe ya no repite «Cap. N» junto al autor: lo dice el botón
   «Continuar capítulo N». Las filas de «Continuar leyendo» sí lo conservan
   (no tienen botón).
+
+## Ronda 2026-12-10 (noche) — lector: pack paginado más barato, sin re-layout al asentar
+
+Medición previa en el Redmi 9A (gfxinfo): el swipe paginado ya era suave
+(0,3 % frames janky); el coste visible estaba en el primer pack paginado
+(423 ms en un capítulo de 9 páginas, solo se ve el overlay) y en trabajo
+repetido por recomposición.
+
+- `packPagesToViewport`: los fragmentos estilizados de fila se construyen
+  una sola vez y `fits()` une fragmentos + joins vía `pageAnnotated()`, en
+  vez de re-aplicar estilos segmento a segmento en cada paso de la búsqueda
+  binaria. Salida idéntica (test de equivalencia `ReaderPaginationTest`):
+  se mantiene la invariante de medir exactamente lo que se renderiza.
+- `PagedReaderBody`: el `AnnotatedString` y el `TextStyle` de cada página
+  van memoizados (`remember`): al asentar el pager, las páginas ±1 ya no
+  reconstruían ni re-layoutaban su texto.
+- Descartado a propósito: pack progresivo (complejidad ≫ capítulos cortos),
+  throttle rAF del listener de scroll (el puente ya va coalescido por
+  vsync y el riesgo de perder la última posición no compensa), caché de
+  filas por hash (regla dura nº 9) y empaquetar por suma de alturas de fila
+  (rompería la invariante de medir el render exacto).
+- Limpieza de copy del lector (unslop): ninguna; todos los textos restantes
+  llevan estado real o enseñan un gesto no descubrible.

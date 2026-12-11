@@ -297,6 +297,20 @@ internal fun PagedReaderBody(
             // siendo la PRIMERA ocurrencia en la página (indexOf en
             // linesToAnnotated) — la posición exacta exigiría offsets del TTS.
             val spokenWord = if (page == pagerState.currentPage) ttsWord() else ""
+            // Memoizada: al asentar el pager, currentPage cambia y las páginas
+            // ±1 compuestas se recomponían reconstruyendo el AnnotatedString
+            // entero (y re-layoutando) aunque nada de la página hubiera cambiado.
+            val pageText = remember(pages[page], fontSize, fg, accent, bg, pageHighlights, spokenWord) {
+                linesToAnnotated(pages[page], fontSize, fg, accent, bg, pageHighlights, spokenWord)
+            }
+            val pageStyle = remember(fontSize, lineHeight, fg, family) {
+                TextStyle(
+                    color = fg,
+                    fontSize = fontSize.sp,
+                    lineHeight = (fontSize * lineHeight).sp,
+                    fontFamily = family,
+                )
+            }
             Column(
                 Modifier
                     .fillMaxSize()
@@ -304,13 +318,8 @@ internal fun PagedReaderBody(
                     .padding(horizontal = horizontalPad, vertical = 16.dp),
             ) {
                 Text(
-                    text = linesToAnnotated(pages[page], fontSize, fg, accent, readerBgColor(theme), pageHighlights, spokenWord),
-                    style = TextStyle(
-                        color = fg,
-                        fontSize = fontSize.sp,
-                        lineHeight = (fontSize * lineHeight).sp,
-                        fontFamily = family,
-                    ),
+                    text = pageText,
+                    style = pageStyle,
                 )
                 Spacer(Modifier.weight(1f))
                 Text(
