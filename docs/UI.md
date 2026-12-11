@@ -215,5 +215,5 @@ onda de progreso azul tinta `#2E4B73` como travesaño, marcapáginas ámbar
 adaptativo degradado (`drawable/ic_launcher_background.xml`: `#2C4A73` →
 `#243B6B` → `#182C4E`); legado API 23–25 aplanado con el color
 `ic_launcher_background` (`#243B6B`); monocromo (temático) = silueta de la
-A + marcapáginas. El mismo motivo, en baldosa plana sin tintar
-(`drawable/ic_home_logo.xml`), abre la cabecera de Inicio junto al nombre.
+A + marcapáginas. El mismo motivo a tamaño completo y sin fondo
+(`drawable/ic_home_logo.xml`) abre la cabecera de Inicio junto al nombre.

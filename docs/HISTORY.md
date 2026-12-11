@@ -1835,9 +1835,11 @@ la caja de tinta del render, no a ojo).
   (ráfaga y A), grupo al 88 % para respetar la zona segura de 66dp, y
   monocromo temático como silueta de la A + marcapáginas (sin escala).
 - Legado (API 23–25) y logotipo de Inicio: versión plana del mismo SVG
-  (los degradados no existen en VectorDrawable antes de API 24 y el
-  logotipo va en baldosa con esquinas propias).
-- Inicio estrena logotipo: baldosa del icono sin tintar junto al nombre en
-  la cabecera (44dp, decorativo; el nombre sigue siendo el encabezado).
+  (los degradados no existen en VectorDrawable antes de API 24). En Inicio
+  va solo el motivo, sin el fondo azul del icono de sistema: con fondo y al
+  88 % de la zona segura quedaba diminuto en la cabecera.
+- Inicio estrena logotipo: el motivo del icono sin fondo ni baldosa y sin
+  tintar junto al nombre en la cabecera (44dp, decorativo; el nombre sigue
+  siendo el encabezado).
 - La A llega como texto en el SVG maestro y se embarca como trayecto
   (object-to-path de Inkscape): en la app no se dibuja fuente alguna.
