@@ -206,6 +206,14 @@ propósito (ver el comentario de caché en `ReaderTheme.kt`).
 
 ## 9. Splash e icono
 
-Fondo `#1C1B1F` (`res/values/colors.xml`: `splash_background` e
-`ic_launcher_background`), el surface oscuro del tema. El icono del libro
-ámbar se mantiene.
+Splash: fondo `#111820` (`res/values/colors.xml`, `splash_background`).
+
+Icono: la «A» serif en hielo de `design/icon/v2/concepto2-a.svg` (432) —
+onda de progreso azul tinta `#2E4B73` como travesaño, marcapáginas ámbar
+`#CE7A18`— sobre la ráfaga-sello teal, dentro de la zona segura (grupo al
+88 % en los vectores, `drawable/ic_launcher_foreground.xml`). Fondo
+adaptativo degradado (`drawable/ic_launcher_background.xml`: `#2C4A73` →
+`#243B6B` → `#182C4E`); legado API 23–25 aplanado con el color
+`ic_launcher_background` (`#243B6B`); monocromo (temático) = silueta de la
+A + marcapáginas. El mismo motivo, en baldosa plana sin tintar
+(`drawable/ic_home_logo.xml`), abre la cabecera de Inicio junto al nombre.

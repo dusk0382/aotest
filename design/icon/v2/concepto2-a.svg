@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 432 432" width="432" height="432">
+<defs>
+<linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2C4A73"/><stop offset="0.55" stop-color="#243B6B"/><stop offset="1" stop-color="#182C4E"/></linearGradient>
+<linearGradient id="burst" x1="0" y1="0" x2="0.7" y2="1"><stop offset="0" stop-color="#6FA3B5"/><stop offset="1" stop-color="#3E6B7E"/></linearGradient>
+<linearGradient id="txt" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#F7FBFC"/><stop offset="1" stop-color="#E2EEF3"/></linearGradient>
+</defs>
+<rect x="0" y="0" width="432" height="432" rx="96" fill="url(#bg)"/>
+<path d="M202.5,92.8 Q216.0,72.0 229.5,92.8 Q242.9,113.5 265.0,102.3 Q287.0,91.0 288.3,115.7 Q289.5,140.5 314.3,141.7 Q339.0,143.0 327.7,165.0 Q316.5,187.1 337.2,200.5 Q358.0,214.0 337.2,227.5 Q316.5,240.9 327.7,263.0 Q339.0,285.0 314.3,286.3 Q289.5,287.5 288.3,312.3 Q287.0,337.0 265.0,325.7 Q242.9,314.5 229.5,335.2 Q216.0,356.0 202.5,335.2 Q189.1,314.5 167.0,325.7 Q145.0,337.0 143.7,312.3 Q142.5,287.5 117.7,286.3 Q93.0,285.0 104.3,263.0 Q115.5,240.9 94.8,227.5 Q74.0,214.0 94.8,200.5 Q115.5,187.1 104.3,165.0 Q93.0,143.0 117.7,141.7 Q142.5,140.5 143.7,115.7 Q145.0,91.0 167.0,102.3 Q189.1,113.5 202.5,92.8 Z" fill="url(#burst)"/>
+<text x="216" y="295" text-anchor="middle" font-family="DejaVu Serif, Georgia, serif" font-weight="700" font-size="222" fill="url(#txt)">A</text>
+<path d="M148,239 Q164,233 180,239 Q196,245 212,239 Q228,233 244,239 Q260,245 276,239" fill="none" stroke="#2E4B73" stroke-width="9" stroke-linecap="round"/>
+<path d="M264,233 L264,309 L282,291 L300,309 L300,233 Z" fill="#CE7A18"/>
+</svg>

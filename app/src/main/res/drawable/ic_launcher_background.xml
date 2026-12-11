@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Fondo del icono adaptativo: degradado diagonal azul tinta
+     (#2C4A73 → #243B6B → #182C4E) del SVG maestro concepto2-a. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <gradient
+        android:startColor="#2C4A73"
+        android:centerColor="#243B6B"
+        android:endColor="#182C4E"
+        android:angle="135" />
+</shape>

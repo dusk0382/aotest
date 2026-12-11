@@ -1821,3 +1821,23 @@ con cambios pequeños y verificables en vez de un rediseño:
   pero los nombres de parámetros hay que confirmarlos en la firma —
   `ShortNavigationBarItemDefaults.colors` usa `selectedIndicatorColor`,
   no `indicatorColor` (error de compilación cazado por el test local).
+
+## Ronda 2026-12-10 (tarde) — icono de la A en la app y en Inicio
+
+Nueva identidad del launcher, a petición tras explorar tres conceptos SVG
+(`design/icon/v2/`): la «A» serif en hielo dentro de la ráfaga-sello, con la
+onda del progreso como travesaño y el marcapáginas ámbar como único acento
+cálido. La A va centrada sobre el centro de la ráfaga (verificado midiendo
+la caja de tinta del render, no a ojo).
+
+- Adaptativo: fondo degradado azul tinta nuevo
+  (`drawable/ic_launcher_background.xml`), foreground con degradados aapt
+  (ráfaga y A), grupo al 88 % para respetar la zona segura de 66dp, y
+  monocromo temático como silueta de la A + marcapáginas (sin escala).
+- Legado (API 23–25) y logotipo de Inicio: versión plana del mismo SVG
+  (los degradados no existen en VectorDrawable antes de API 24 y el
+  logotipo va en baldosa con esquinas propias).
+- Inicio estrena logotipo: baldosa del icono sin tintar junto al nombre en
+  la cabecera (44dp, decorativo; el nombre sigue siendo el encabezado).
+- La A llega como texto en el SVG maestro y se embarca como trayecto
+  (object-to-path de Inkscape): en la app no se dibuja fuente alguna.

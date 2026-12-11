@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Fondo del splash y del icono: surface oscuro de la identidad azul tinta
-         + hielo (#111820). El icono de libro ámbar se conserva tal cual. -->
+    <!-- Fondo del splash (surface oscuro de la identidad azul tinta + hielo).
+         El icono adaptativo usa su propio degradado en
+         drawable/ic_launcher_background.xml; este color queda para el icono
+         legacy de API 23-25. -->
     <color name="splash_background">#111820</color>
     <color name="ic_launcher_background">#243B6B</color>
 </resources>

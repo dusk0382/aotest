@@ -1,5 +1,6 @@
 package net.spin.ao3.ui.screens
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -62,6 +63,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -231,12 +233,22 @@ private fun HomeHeader(
     // Portada editorial: el nombre de la app a tamaño display (Fraunces), no
     // una etiqueta de barra. Aquí arranca la app: es su momento de mayor voz.
     val title = @Composable {
-        Text(
-            stringResource(R.string.app_name),
-            style = MaterialTheme.typography.displaySmall,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.semantics { heading() },
-        )
+        // Logotipo junto al nombre: el icono de la app en baldosa (sin tintar;
+        // decorativo, el nombre ya se anuncia como encabezado).
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Image(
+                painter = painterResource(R.drawable.ic_home_logo),
+                contentDescription = null,
+                modifier = Modifier.size(44.dp),
+            )
+            Spacer(Modifier.width(12.dp))
+            Text(
+                stringResource(R.string.app_name),
+                style = MaterialTheme.typography.displaySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f).semantics { heading() },
+            )
+        }
     }
     val search = @Composable {
         SearchBarDefaults.InputField(
